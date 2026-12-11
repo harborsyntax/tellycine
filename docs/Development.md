@@ -63,6 +63,7 @@ The **Screenshots** workflow does both on GitHub Actions (run it from the Action
   - **Release notes:** highlights come from `release-notes/v<version>.md`.
   - **Google Play:** a second job then uploads the app bundle to Google Play's closed testing track and sends it for review (see [Google Play](#google-play)).
   - **To release:** bump `versionName` and `versionCode` in a PR, add the release notes and the Play changelog, and merge.
+- **Pull requests with Claude Code:** [`.claude/skills/steward/SKILL.md`](../.claude/skills/steward/SKILL.md) is how Claude takes a PR from push to release: the tests CI doesn't run, the screenshot bot's commits, the release files, merging, and checking the release and the Google Play upload.
 
 ## Google Play
 - **What's new:** the Play changelog for each version is `fastlane/metadata/android/en-GB/changelogs/<versionCode>.txt`, up to 500 characters. The Release workflow checks it before publishing anything.
