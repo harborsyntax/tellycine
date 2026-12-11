@@ -70,33 +70,59 @@ class SyncManager(
         jobs[playlistId]?.cancel()
     }
 
+    /** Refreshes that were running when the app last stopped aren't any more: as the app starts. */
+    private var started: Job? = null
+
+    fun start() {
+        started = scope.launch { dao.resetInterruptedSyncs() }
+    }
+
+    private var checking: Job? = null
+
     /**
-     * Refreshes playlists whose content is older than a day, and guides that are running out
-     * ([guideDue]). They start a little after launch, so the first screen opens without a download
-     * and import competing with it, and the playlist in use goes first. (They run one at a time.)
+     * While the app is on screen ([shown]), refreshes what's due ([refreshDue]): a little after
+     * it opens or comes back, so its first screen isn't competing with a download, and every hour
+     * while it stays open. Android keeps the app running in the background for days on a TV, so
+     * this, and not the app starting, is when it opens.
      */
-    fun refreshStale() {
-        scope.launch {
-            dao.resetInterruptedSyncs()
-            val prefs = settings.current()
-            if (!prefs.refreshOnLaunch) return@launch
-            val stale = dao.getAll().filter { due(it, prefs.epgDays) != null }.sortedByDescending { it.id == prefs.activePlaylistId }
-            if (stale.isEmpty()) return@launch
+    fun setShown(shown: Boolean) {
+        checking?.cancel()
+        checking = if (!shown) null else scope.launch {
+            started?.join()
             delay(LAUNCH_DELAY)
-            for (listed in stale) {
-                // Unless it was refreshed (or removed) in the meantime.
-                val p = dao.get(listed.id) ?: continue
-                val (content, guide) = due(p, prefs.epgDays) ?: continue
-                sync(p.id, content = content, epg = guide)
+            while (true) {
+                try {
+                    refreshDue()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Couldn't tell what's due to refresh", e)
+                }
+                delay(CHECK_EVERY)
             }
         }
     }
 
+    /**
+     * Refreshes playlists whose content is older than a day, and guides last refreshed 12 hours
+     * ago or more ([guideDue]), unless automatic refreshes are off: the playlist in use first.
+     * (They run one at a time.)
+     */
+    suspend fun refreshDue() {
+        val prefs = settings.current()
+        if (!prefs.refreshOnLaunch) return
+        val playlists = dao.getAll().sortedByDescending { it.id == prefs.activePlaylistId }
+        for (p in playlists) {
+            val (content, guide) = due(p) ?: continue
+            sync(p.id, content = content, epg = guide)
+        }
+    }
+
     /** What of [p] needs refreshing, its content and its guide, or null if neither does. */
-    private fun due(p: PlaylistEntity, guideDays: Int): Pair<Boolean, Boolean>? {
+    private fun due(p: PlaylistEntity): Pair<Boolean, Boolean>? {
         val now = System.currentTimeMillis()
         val content = p.lastSyncedAt == null || now - p.lastSyncedAt > DAY
-        val guide = syncer.epgUrlsFor(p).isNotEmpty() && guideDue(p, guideDays, now)
+        val guide = syncer.epgUrlsFor(p).isNotEmpty() && guideDue(p, now)
         return if (content || guide) content to guide else null
     }
 
@@ -155,22 +181,19 @@ class SyncManager(
         private const val DAY = 24 * 60 * 60 * 1000L
 
         /**
-         * Whether [p]'s TV guide is due to be refreshed as the app starts, when [days] of guide are
-         * kept: when it's running out (less than a day left, or half the days kept when that's
-         * less), or two days after it was last refreshed, for changes to the schedule; but no more
-         * than every 12 hours. Without what's left (a guide imported by an older version), every 12
-         * hours.
+         * Whether [p]'s TV guide is due to be refreshed: 12 hours after it was last refreshed (or
+         * found unchanged), for changes to the schedule and the days to come. A guide that hasn't
+         * changed isn't imported again, and while something plays a refresh gives way to it.
          */
-        fun guideDue(p: PlaylistEntity, days: Int, now: Long): Boolean {
+        fun guideDue(p: PlaylistEntity, now: Long): Boolean {
             val refreshed = p.epgCheckedAt ?: p.epgSyncedAt ?: return true
-            val age = now - refreshed
-            if (age < DAY / 2) return false
-            if (age >= 2 * DAY) return true
-            val coveredUntil = p.epgCoveredUntil ?: return true
-            return coveredUntil - now < minOf(DAY, days * DAY / 2)
+            return now - refreshed >= DAY / 2
         }
 
-        /** How long after launch stale playlists start refreshing. */
+        /** How long after the app opens or comes back what's due starts refreshing. */
         private const val LAUNCH_DELAY = 10_000L
+
+        /** How often it checks again while the app stays open. */
+        private const val CHECK_EVERY = 60 * 60 * 1000L
     }
 }

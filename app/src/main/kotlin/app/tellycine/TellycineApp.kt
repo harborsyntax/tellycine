@@ -1,7 +1,9 @@
 package app.tellycine
 
+import android.app.Activity
 import android.app.Application
 import android.content.Context
+import android.os.Bundle
 import app.tellycine.data.ProblemLog
 import coil3.ImageLoader
 import coil3.PlatformContext
@@ -24,7 +26,8 @@ class TellycineApp : Application(), SingletonImageLoader.Factory {
         ProblemLog.install(this)
         container = AppContainer(this)
         container.appScope.launch { container.problems.load() }
-        container.syncManager.refreshStale()
+        container.syncManager.start()
+        registerActivityLifecycleCallbacks(Shown(container.syncManager::setShown))
         container.tmdb.start()
     }
 
@@ -43,3 +46,33 @@ class TellycineApp : Application(), SingletonImageLoader.Factory {
 }
 
 val Context.container: AppContainer get() = (applicationContext as TellycineApp).container
+
+/**
+ * Says when the app comes on screen (its first screen starts) and when it goes off it (its last
+ * one stops), for what's done while it's open: a screen turning round is neither.
+ */
+internal class Shown(private val onChange: (Boolean) -> Unit) : Application.ActivityLifecycleCallbacks {
+    private var started = 0
+    private var turning = false
+
+    override fun onActivityStarted(activity: Activity) {
+        if (++started == 1 && !turning) onChange(true)
+        turning = false
+    }
+
+    override fun onActivityStopped(activity: Activity) {
+        started--
+        // It starts again straight away, turned round.
+        if (activity.isChangingConfigurations) {
+            turning = true
+            return
+        }
+        if (started == 0) onChange(false)
+    }
+
+    override fun onActivityDestroyed(activity: Activity) {}
+    override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) {}
+    override fun onActivityResumed(activity: Activity) {}
+    override fun onActivityPaused(activity: Activity) {}
+    override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) {}
+}

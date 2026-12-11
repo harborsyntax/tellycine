@@ -238,6 +238,69 @@ class GuideImportTest {
         }
     }
 
+    @Test
+    fun whileSomethingPlaysTheGuideIsSwappedInAtLowPriorityToo() {
+        val pid = playlist("one")
+        guide = xmltv(Show("one", start, 60, "News"))
+        Playing.began()
+        try {
+            var priority: Int? = null
+            val result = refresh(pid) { message, _ ->
+                if (message == "Updating TV guide…") priority = Process.getThreadPriority(Process.myTid())
+            }
+            assertEquals(GuideRefresh.Imported(1), result)
+            assertEquals(Process.THREAD_PRIORITY_BACKGROUND, priority)
+            assertEquals(listOf("one: News"), titles(pid))
+        } finally {
+            Playing.ended()
+        }
+    }
+
+    @Test
+    fun whatsDueIsRefreshedWhenTheAppIsShown() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val manager = SyncManager(db, syncer, app.container.settings, scope)
+        val settings = app.container.settings
+        fun refreshDue(): List<Long> {
+            runBlocking { manager.refreshDue() }
+            val started = db.playlists().let { runBlocking(Dispatchers.IO) { it.getAll() } }.filter { manager.isSyncing(it.id) }.map { it.id }
+            val until = System.currentTimeMillis() + 30_000
+            while (started.any { manager.isSyncing(it) } && System.currentTimeMillis() < until) Thread.sleep(20)
+            return started
+        }
+        try {
+            channels = listOf("one")
+            guide = xmltv(Show("one", start, 60, "News"))
+            val now = System.currentTimeMillis()
+            // Refreshed an hour ago, and never.
+            val fresh = runBlocking(Dispatchers.IO) {
+                db.playlists().insert(
+                    PlaylistEntity(
+                        name = "Fresh", type = PlaylistType.M3U_URL, url = "${server.url}/list.m3u", epgUrl = "${server.url}/guide.xml",
+                        lastSyncedAt = now - HOUR, epgSyncedAt = now - HOUR, epgCheckedAt = now - HOUR,
+                    )
+                )
+            }
+            val stale = playlist()
+
+            // With automatic refreshes off, nothing is.
+            runBlocking { settings.setRefreshOnLaunch(false) }
+            assertEquals(emptyList<Long>(), refreshDue())
+            assertEquals(0, guideRequests)
+
+            runBlocking { settings.setRefreshOnLaunch(true) }
+            refreshDue()
+            assertEquals(1, guideRequests)
+            assertEquals(listOf("one: News"), titles(stale))
+            assertEquals(emptyList<String>(), titles(fresh))
+            // And now neither is due.
+            refreshDue()
+            assertEquals(1, guideRequests)
+        } finally {
+            scope.cancel()
+        }
+    }
+
     private companion object {
         const val MINUTE = 60_000L
         const val HOUR = 60 * MINUTE

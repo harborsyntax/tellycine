@@ -131,8 +131,8 @@ fun TvSettingsScreen(onOpenDownloads: () -> Unit) {
                 item { TvSectionLabel("Playlists & guide") }
                 item {
                     TvSwitchRow(
-                        "Refresh on launch",
-                        "Reload playlists older than a day and guides older than 12 hours",
+                        "Refresh automatically",
+                        "When the app opens and while it's open: playlists older than a day, guides older than 12 hours",
                         s.refreshOnLaunch,
                         vm::setRefreshOnLaunch,
                     )

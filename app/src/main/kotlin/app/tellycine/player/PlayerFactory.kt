@@ -9,18 +9,21 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
+import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.analytics.AnalyticsListener
 import androidx.media3.exoplayer.audio.AudioCapabilities
 import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
 import app.tellycine.data.net.DEFAULT_USER_AGENT
+import app.tellycine.data.sync.Playing
 import okhttp3.OkHttpClient
 
 /** Builds an ExoPlayer tuned for IPTV (MPEG-TS quirks, generous buffering, per-stream headers). */
@@ -100,6 +103,8 @@ class PlayerFactory(private val context: Context, httpClient: OkHttpClient) {
             .apply {
                 // A quarter or half of the screen needs no more than 720p, where a stream offers a choice.
                 if (multiView) trackSelectionParameters = trackSelectionParameters.buildUpon().setMaxVideoSize(1280, 720).build()
+                // So refreshes give way to it while it plays.
+                addAnalyticsListener(PlayingTracker())
             }
     }
 
@@ -143,4 +148,25 @@ private class MixableAudioRenderersFactory(context: Context) : DefaultRenderersF
             .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
             .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
             .build()
+}
+
+/**
+ * Tells [Playing] when a player starts playing (or loading to play) and when it stops, pauses or
+ * is released.
+ */
+@OptIn(UnstableApi::class)
+private class PlayingTracker : AnalyticsListener {
+    private var playing = false
+
+    override fun onEvents(player: Player, events: AnalyticsListener.Events) {
+        set(player.playWhenReady && (player.playbackState == Player.STATE_READY || player.playbackState == Player.STATE_BUFFERING))
+    }
+
+    override fun onPlayerReleased(eventTime: AnalyticsListener.EventTime) = set(false)
+
+    private fun set(now: Boolean) {
+        if (now == playing) return
+        playing = now
+        if (now) Playing.began() else Playing.ended()
+    }
 }
