@@ -83,7 +83,8 @@ class PlaylistSyncer(
     /**
      * Where refreshes read what they downloaded and write it to the database: a thread of their
      * own at background priority, so the app and the player get the processor first. (On a TV box,
-     * reading a big guide can keep a core busy for minutes.) Refreshes run one at a time.
+     * reading a big guide can keep a core busy for minutes.) Refreshes run one at a time, and while
+     * something plays they rest between batches ([Pacer]) and download slowly ([Throttle]).
      */
     private val importer = Executors.newSingleThreadExecutor { work ->
         Thread({
@@ -91,6 +92,9 @@ class PlaylistSyncer(
             work.run()
         }, "tellycine-import").apply { isDaemon = true }
     }.asCoroutineDispatcher()
+
+    /** Keeps refresh downloads slow while something plays, all of them together. */
+    private val throttle = Throttle()
 
     // ------------------------------------------------------------------------------------
     // Content
@@ -108,7 +112,7 @@ class PlaylistSyncer(
         val file = File(tempDir, "playlist-${playlist.id}.m3u")
         try {
             report("Downloading playlist…", null)
-            downloader.download(playlist.url, file, playlist.userAgent) { read, total ->
+            downloader.download(playlist.url, file, playlist.userAgent, pace = throttle::pace) { read, total ->
                 report("Downloading playlist… ${formatBytes(read)}", total?.let { read.toFloat() / it })
             }
             report("Importing channels…", null)
@@ -131,6 +135,7 @@ class PlaylistSyncer(
         var detectedEpg = ""
         var header: M3uHeader? = null
         var processed = 0
+        val pacer = Pacer()
 
         fun countCategory(kind: ContentKind, group: String) {
             val entry = categories.getOrPut(kind to group) { intArrayOf(categories.size, 0) }
@@ -216,6 +221,7 @@ class PlaylistSyncer(
                         dao.insertEpisodes(episodes); episodes.clear()
                     }
                     if (++processed % 5000 == 0) report("Importing… ${"%,d".format(processed)} entries", null)
+                    if (processed % BATCH == 0) pacer.step()
                 }
             }
             if (streams.isNotEmpty()) dao.insertStreams(streams)
@@ -266,7 +272,7 @@ class PlaylistSyncer(
                 endpoints.map { action ->
                     async {
                         try {
-                            downloader.download(urls.api(action), files.getValue(action), ua)
+                            downloader.download(urls.api(action), files.getValue(action), ua, pace = throttle::pace)
                         } catch (e: CancellationException) {
                             throw e
                         } catch (e: Exception) {
@@ -289,6 +295,7 @@ class PlaylistSyncer(
             val pid = playlist.id
 
             withContext(importer) { db.runInTransaction {
+                val pacer = Pacer()
                 val firstSeen = FirstSeen(db, pid)
                 dao.deleteStreams(pid)
                 dao.deleteCategories(pid)
@@ -313,6 +320,7 @@ class PlaylistSyncer(
                             batch += item.toEntity(pid, kind, counts[kind.ordinal]++, categoryId, urls, liveExt)
                             if (batch.size >= BATCH) {
                                 dao.insertStreams(batch); batch.clear()
+                                pacer.step()
                             }
                         }
                     }
@@ -436,7 +444,7 @@ class PlaylistSyncer(
                 val label = if (sources.size > 1) "TV guide ${index + 1}/${sources.size}" else "TV guide"
                 val since = before[url]?.takeIf { ask }?.let { FileVersion(it.etag, it.lastModified) }
                 return try {
-                    val got = downloader.download(url, file, playlist.userAgent, since) { read, total ->
+                    val got = downloader.download(url, file, playlist.userAgent, since, throttle::pace) { read, total ->
                         report("Downloading $label… ${formatBytes(read)}", total?.let { read.toFloat() / it })
                     } ?: return false
                     files += file
@@ -469,15 +477,18 @@ class PlaylistSyncer(
             val job = currentCoroutineContext().job
             val staged = withContext(importer) { stageEpg(pid, files, wanted, catchupDays, days, job, report) }
 
-            // Swapped in at normal priority, as the rest of the app waits for it.
-            report("Updating TV guide…", null)
+            // Swapped in at normal priority, as the rest of the app waits for it; but while something
+            // plays, at background priority, as the player comes first.
             if (!job.isActive) throw CancellationException("Sync cancelled")
-            db.runInTransaction {
-                dao.deleteUnstagedProgrammes(pid)
-                dao.insertStagedProgrammes(pid)
-                dao.deleteGuideSources(pid)
-                dao.insertGuideSources(downloads.values.toList())
-                playlists.setGuideImported(pid, System.currentTimeMillis(), staged.programmes, inputs, staged.trimmed, staged.coveredUntil)
+            withContext(if (Playing.now) importer else Dispatchers.IO) {
+                report("Updating TV guide…", null)
+                db.runInTransaction {
+                    dao.deleteUnstagedProgrammes(pid)
+                    dao.insertStagedProgrammes(pid)
+                    dao.deleteGuideSources(pid)
+                    dao.insertGuideSources(downloads.values.toList())
+                    playlists.setGuideImported(pid, System.currentTimeMillis(), staged.programmes, inputs, staged.trimmed, staged.coveredUntil)
+                }
             }
             GuideRefresh.Imported(staged.programmes)
         } finally {
@@ -513,6 +524,9 @@ class PlaylistSyncer(
         val ends = HashMap<String, Long>()
         var trimmed = false
         var stored = 0
+        // Rests by programmes read, kept or not: much of a big guide can be for other channels.
+        val pacer = Pacer()
+        var read = 0
 
         dao.clearStagedProgrammes()
         for (file in files) {
@@ -523,6 +537,7 @@ class PlaylistSyncer(
                         onChannel = { ch -> matcher.onChannel(ch.id, ch.displayNames) },
                         acceptProgramme = accept@{ channel, start, stop ->
                             if (!job.isActive) throw CancellationException("Sync cancelled")
+                            if (++read % BATCH == 0) pacer.step()
                             val targets = matcher.targetsFor(channel)
                             if (start >= to) {
                                 if (targets.isNotEmpty()) trimmed = true

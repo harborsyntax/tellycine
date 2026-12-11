@@ -12,6 +12,7 @@ import app.tellycine.data.db.SportAiringEntity
 import app.tellycine.data.db.SportIndexEntity
 import app.tellycine.data.db.TellycineDatabase
 import app.tellycine.data.settings.SettingsRepository
+import app.tellycine.data.sync.Pacer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -157,9 +158,11 @@ class SportsIndexer(
         val sportyCategory = HashMap<String, Boolean>()
         val sportyTitle = HashMap<String, Boolean>()
         var read = 0
+        // While something plays, it gives way between lots of programmes.
+        val pacer = Pacer()
         dao.programmeHeads(playlistId, lastId, from).use { c ->
             while (c.moveToNext()) {
-                read++
+                if (++read % PACE_EVERY == 0) pacer.step()
                 lastId = maxOf(lastId, c.getLong(0))
                 val channelId = c.getString(1)
                 val title = c.getString(4)
@@ -179,7 +182,8 @@ class SportsIndexer(
         val rows = ArrayList<SportAiringEntity>()
         // The same programme, described the same way on a channel like it, is the same sport.
         val decided = HashMap<List<Any?>, SportMatch?>()
-        for (p in candidates) {
+        for ((i, p) in candidates.withIndex()) {
+            if (i % (PACE_EVERY / 10) == 0) pacer.step()
             val date = Instant.ofEpochMilli(p.startMs).atZone(zone)
             val description = descriptions[p.id]
             val hint = hints[p.channelId] ?: SportClassifier.ChannelHint.NONE
@@ -254,6 +258,9 @@ class SportsIndexer(
 
     companion object {
         private const val TAG = "SportsIndexer"
+
+        /** How many programmes it reads (or a tenth as many it decides on) between rests, while something plays. */
+        private const val PACE_EVERY = 5_000
 
         /**
          * Goes up when the rules for finding sport change, so it's found again everywhere. 2: from

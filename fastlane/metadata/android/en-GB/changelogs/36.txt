@@ -1,0 +1,3 @@
+• Playlists and guides refresh when the app opens or comes back, not only when Android restarts it
+• Guides refresh every 12 hours
+• Refreshing while you watch no longer makes the picture stutter: it downloads and imports more slowly while something plays

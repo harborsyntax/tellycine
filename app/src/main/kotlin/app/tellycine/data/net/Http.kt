@@ -37,19 +37,21 @@ class Downloader(private val context: Context, private val client: OkHttpClient)
      * (bytesRead, totalBytesOrNull). Cancellation of the calling coroutine aborts the transfer.
      *
      * With [since], the server is asked whether the file has changed since that version: if it
-     * says it hasn't, nothing is written and this returns null.
+     * says it hasn't, nothing is written and this returns null. [pace] is told of each part read,
+     * and can wait before the next, to keep the download slow.
      */
     suspend fun download(
         url: String,
         dest: File,
         userAgent: String?,
         since: FileVersion? = null,
+        pace: suspend (bytes: Long) -> Unit = {},
         onProgress: (Long, Long?) -> Unit = { _, _ -> },
     ): Downloaded? {
         if (url.startsWith("content://") || url.startsWith("file://")) {
             val input = context.contentResolver.openInputStream(Uri.parse(url))
                 ?: throw IOException("Unable to open $url")
-            return Downloaded(FileVersion(null, null), input.use { copy(it, dest, null, onProgress) })
+            return Downloaded(FileVersion(null, null), input.use { copy(it, dest, null, {}, onProgress) })
         }
 
         val request = Request.Builder()
@@ -73,13 +75,15 @@ class Downloader(private val context: Context, private val client: OkHttpClient)
             }
             val body = it.body ?: throw IOException("Empty response")
             val length = body.contentLength().takeIf { len -> len > 0 }
-            val sha256 = body.byteStream().use { input -> copy(input, dest, length, onProgress) }
+            val sha256 = body.byteStream().use { input -> copy(input, dest, length, pace, onProgress) }
             return Downloaded(FileVersion(it.header("ETag"), it.header("Last-Modified")), sha256)
         }
     }
 
     /** Copies [input] into [dest], and returns the SHA-256 of what was copied. */
-    private suspend fun copy(input: InputStream, dest: File, total: Long?, onProgress: (Long, Long?) -> Unit): String {
+    private suspend fun copy(
+        input: InputStream, dest: File, total: Long?, pace: suspend (Long) -> Unit, onProgress: (Long, Long?) -> Unit,
+    ): String {
         val buffer = ByteArray(64 * 1024)
         val digest = MessageDigest.getInstance("SHA-256")
         var read = 0L
@@ -92,6 +96,7 @@ class Downloader(private val context: Context, private val client: OkHttpClient)
                 out.write(buffer, 0, n)
                 digest.update(buffer, 0, n)
                 read += n
+                pace(n.toLong())
                 if (read - lastReport > 512 * 1024) {
                     lastReport = read
                     onProgress(read, total)
