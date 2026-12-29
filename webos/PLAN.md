@@ -2,7 +2,7 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** milestones 0 and 1 are done. Milestone 2 is built and timed with a few test channels; still to do are trying it with full playlists, a long run and the return from the background.
+**Status:** milestones 0 and 1 are done. Milestone 2 is built, and in use with a full playlist. Still to check are a run of more than 12 minutes and the return from the background.
 
 **The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
 
@@ -49,12 +49,12 @@ These are targets to measure against on the GX, not promises:
 | --- | --- | --- |
 | Press a key → something changes on screen | 50 ms | 2 to 12 ms to draw it, 25 ms at worst, plus the screen's own delay |
 | CH+ → the new channel's name, number and programme | 50 ms | The same, without the programme until there's a guide |
-| CH+ → picture | Under 1 second on a typical HD channel | 0.83 to 0.94 s for 9 of 12 changes. The others took 1.0 to 1.5 s |
-| Open the app → picture on the last channel | 2 seconds | 1.6 s, with four channels |
+| CH+ → picture | Under 1 second on a typical HD channel | 0.75 to 0.88 s for all 8 on a real playlist. On the test channels, 0.83 to 0.94 s for 9 of 12, and 1.0 to 1.5 s for the others |
+| Open the app → picture on the last channel | 2 seconds | 1.5 s, with 6,849 channels |
 | Return to the app when it's still in memory | 0.5 seconds | Not yet. The decoder alone takes nearly that long, so expect about 0.9 s |
 | Guide scrolling | 60 fps, no dropped frames | Milestone 3 |
 
-The app used 90 MB while playing. When the connection was cut on purpose, it was back after 2.4 seconds and the picture never stopped.
+The app used 96 MB while playing, with 6,849 channels loaded. Reading those from the provider and saving them took 1.1 seconds. In 12 minutes of one 4K channel, no pictures were dropped. When the connection was cut on purpose, it was back after 2.4 seconds and the picture never stopped.
 
 How:
 
