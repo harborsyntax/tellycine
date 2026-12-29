@@ -94,6 +94,15 @@ pub struct WindowEvent {
     pub data2: i32,
 }
 
+#[cfg(target_arch = "arm")]
+#[repr(C)]
+pub struct Rect {
+    pub x: c_int,
+    pub y: c_int,
+    pub w: c_int,
+    pub h: c_int,
+}
+
 /// SDL's event union: 56 bytes, whose first field says which of the others it holds.
 #[repr(C)]
 pub union Event {
@@ -132,4 +141,7 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn SDL_webOSGetPanelResolution(w: *mut c_int, h: *mut c_int) -> c_int;
     pub fn SDL_webOSGetRefreshRate(rate: *mut c_int) -> c_int;
+    pub fn SDL_webOSCreateExportedWindow(kind: c_int) -> *const c_char;
+    pub fn SDL_webOSSetExportedWindow(id: *const c_char, from: *mut Rect, to: *mut Rect) -> c_int;
+    pub fn SDL_webOSDestroyExportedWindow(id: *const c_char);
 }

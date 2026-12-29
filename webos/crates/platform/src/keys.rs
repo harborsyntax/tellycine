@@ -19,6 +19,8 @@ pub enum Key {
     Green,
     Yellow,
     Blue,
+    Play,
+    Pause,
     /// The pointer has appeared or gone, which the TV tells apps as if it were a key.
     PointerShown,
     PointerHidden,
@@ -39,6 +41,8 @@ impl Key {
             30..=39 => Key::Digit(((code - 29) % 10) as u8),
             89..=98 => Key::Digit(((code - 88) % 10) as u8),
             340..=349 => Key::Digit(((code - 339) % 10) as u8),
+            72 => Key::Pause,
+            261 => Key::Play,
             384 => Key::Home,
             480 => Key::ChannelUp,
             481 => Key::ChannelDown,

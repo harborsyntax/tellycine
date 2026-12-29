@@ -1,2 +1,4 @@
 /target/
 /out/
+# Test channels: addresses hold logins.
+channels.txt

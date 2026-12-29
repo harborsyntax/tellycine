@@ -48,6 +48,17 @@ pub struct Window {
     _this_thread: PhantomData<*const ()>,
 }
 
+/// A window for the TV's players to show video in. See `Window::open_video`.
+pub struct VideoWindow {
+    id: CString,
+}
+
+impl VideoWindow {
+    pub fn id(&self) -> String {
+        self.id.to_string_lossy().into_owned()
+    }
+}
+
 fn error(what: &str) -> String {
     // SAFETY: SDL_GetError always returns a C string.
     format!("{what}: {}", unsafe { CStr::from_ptr(sdl::SDL_GetError()) }.to_string_lossy())
@@ -169,6 +180,50 @@ impl Window {
     pub fn panel(&self) -> (Option<(i32, i32)>, Option<i32>) {
         (None, None)
     }
+
+    /// Opens a window for video, behind this one, and gives the name the TV's players know it by.
+    #[cfg(target_arch = "arm")]
+    pub fn open_video(&self) -> Result<VideoWindow, String> {
+        // SAFETY: the window is open. The name returned lasts until the video window closes.
+        unsafe {
+            let id = sdl::SDL_webOSCreateExportedWindow(0);
+            if id.is_null() {
+                return Err(error("The video window didn't open"));
+            }
+            Ok(VideoWindow { id: CStr::from_ptr(id).to_owned() })
+        }
+    }
+
+    /// Shows the whole of a picture of size `from` in the area `to` of this window.
+    #[cfg(target_arch = "arm")]
+    pub fn place_video(&self, video: &VideoWindow, from: (i32, i32), to: [i32; 4]) -> Result<(), String> {
+        let mut from = sdl::Rect { x: 0, y: 0, w: from.0, h: from.1 };
+        let mut to = sdl::Rect { x: to[0], y: to[1], w: to[2], h: to[3] };
+        // SAFETY: the name is a C string, and SDL only reads the areas.
+        if unsafe { sdl::SDL_webOSSetExportedWindow(video.id.as_ptr(), &mut from, &mut to) } == 0 {
+            return Err(error("The video window didn't move"));
+        }
+        Ok(())
+    }
+
+    #[cfg(target_arch = "arm")]
+    pub fn close_video(&self, video: VideoWindow) {
+        // SAFETY: the video window is open, and taking it by value means it's closed once.
+        unsafe { sdl::SDL_webOSDestroyExportedWindow(video.id.as_ptr()) }
+    }
+
+    #[cfg(not(target_arch = "arm"))]
+    pub fn open_video(&self) -> Result<VideoWindow, String> {
+        Err("Video needs a TV".into())
+    }
+
+    #[cfg(not(target_arch = "arm"))]
+    pub fn place_video(&self, _: &VideoWindow, _: (i32, i32), _: [i32; 4]) -> Result<(), String> {
+        Err("Video needs a TV".into())
+    }
+
+    #[cfg(not(target_arch = "arm"))]
+    pub fn close_video(&self, _: VideoWindow) {}
 
     /// The next event, waiting up to `wait` for one.
     pub fn next_event(&self, wait: Duration) -> Option<Event> {

@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Installs a test build on a rooted TV, opens it and shows its log. Runs on any computer that reaches
 # the TV, including Windows with Git Bash: deploy.sh <TV's address> <commit> <sha256>
-# tools/publish-test-build.sh prints the commit and checksum.
+# tools/publish-test-build.sh prints the commit and checksum. If there's a channels.txt beside it, that
+# goes to the TV too: one "name = address" a line. Keep it out of git, as addresses hold logins.
 set -euo pipefail
 tv=$1 commit=$2 sha256=$3
 id=app.tellycine.webos
+folder=/media/developer/apps/usr/palm/applications/$id
 
 curl -fsSL -o tellycine.ipk "https://raw.githubusercontent.com/harborsyntax/tellycine/$commit/tellycine.ipk"
 echo "$sha256 *tellycine.ipk" | sha256sum -c -
@@ -23,8 +25,15 @@ connect -tt "root@$tv" "
     grep -oE '\"(state|reason)\":\"[^\"]*\"' /tmp/tellycine.txt | tail -n 2
     ok=\$(grep -c '\"state\":\"installed\"' /tmp/tellycine.txt)
     rm -f /tmp/tellycine.ipk /tmp/tellycine.txt
-    [ \$ok != 0 ] || exit 1
+    [ \$ok != 0 ]
+" < /dev/null
+
+if [ -f channels.txt ]; then
+    connect "root@$tv" "cat > $folder/channels.txt" < channels.txt
+fi
+
+connect -tt "root@$tv" "
     luna-send -w 8000 -n 1 luna://com.webos.applicationManager/launch '{\"id\":\"$id\"}'
-    sleep 4
-    cat /media/developer/apps/usr/palm/applications/$id/tellycine.log
+    sleep 10
+    cat $folder/tellycine.log
 " < /dev/null

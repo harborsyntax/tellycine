@@ -4,5 +4,7 @@
 pub mod device;
 pub mod gl;
 pub mod keys;
+pub mod luna;
 mod sdl;
+pub mod tv_player;
 pub mod window;
