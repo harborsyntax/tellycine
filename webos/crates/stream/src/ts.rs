@@ -86,6 +86,11 @@ fn pid(bytes: &[u8]) -> u16 {
 }
 
 impl Demuxer {
+    /// One for the same stream on a new connection, which carries on counting time from here.
+    pub fn resumed(&self) -> Demuxer {
+        Demuxer { clock: self.clock, ..Demuxer::default() }
+    }
+
     /// Takes the next bytes of the stream, in any size, and gives what they completed.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Item> {
         let mut out = Vec::new();

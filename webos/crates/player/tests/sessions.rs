@@ -212,3 +212,41 @@ fn a_provider_that_sends_a_long_backlog_doesnt_fill_the_memory() {
     // What the app keeps, and what the two ends of the connection hold.
     assert!((20..40).contains(&(last / 1024 / 1024)), "{last} bytes were taken");
 }
+
+#[test]
+fn a_stream_that_drops_carries_on_where_it_was() {
+    let data = std::fs::read(format!("{}/../stream/tests/data/h264-720p-aac.ts", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/live.ts", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        // Hangs up partway, refuses once, then sends what it has from the start, as providers do.
+        for (status, sent) in [("200 OK", data.len() * 2 / 3), ("503 Busy", 0), ("200 OK", data.len())] {
+            let mut socket = listener.accept().unwrap().0;
+            let _ = socket.read(&mut [0; 1024]);
+            let _ = socket.write_all(format!("HTTP/1.1 {status}\r\n\r\n").as_bytes());
+            let _ = socket.write_all(&data[..sent]);
+            if sent == data.len() {
+                let _ = socket.read(&mut [0; 1]);
+            }
+        }
+    });
+    let did = Arc::new(Mutex::new(Vec::new()));
+    let session = open(address, &did, None);
+    let mut news = Vec::new();
+    wait("the pictures", || {
+        news.extend(std::iter::from_fn(|| session.next()).map(|told| told.news));
+        times(&did.lock().unwrap(), Kind::Video).len() >= 19
+    });
+    session.close().wait();
+    let did = did.lock().unwrap();
+    assert_eq!(times(&did, Kind::Video)[..6], [0, 80, 40, 20, 60, 160]);
+    let mut pictures = times(&did, Kind::Video);
+    pictures.sort_unstable();
+    assert!(pictures.windows(2).all(|w| w[1] - w[0] == 20), "{pictures:?}");
+    let sound = times(&did, Kind::Audio);
+    assert!(sound.windows(2).all(|w| w[1] > w[0]), "{sound:?}");
+    assert_eq!(did.iter().filter(|d| matches!(d, Did::Load(_))).count(), 1);
+    let dropped = news.iter().filter(|n| matches!(n, News::Dropped(_))).count();
+    let resumed = news.iter().filter(|n| matches!(n, News::Resumed(_))).count();
+    assert_eq!((dropped, resumed), (1, 1), "{news:?}");
+}

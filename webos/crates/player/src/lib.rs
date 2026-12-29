@@ -2,6 +2,9 @@
 //! step was and when. Changing channel closes one session and opens the next, which starts
 //! connecting while the old one is still letting go of the TV's decoder.
 
+mod reader;
+
+use reader::Reader;
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,16 +12,16 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use stream::audio::{self, Sound};
-use stream::http::{self, Closer, Source};
-use stream::ts::{Codec, Demuxer, Item, Packet, Track};
+use stream::http::{Closer, Source};
+use stream::ts::{Codec, Item, Packet, Track};
 use stream::video::{self, Mastering, Picture};
 
-/// How much of a stream may wait to be decoded before reading pauses.
-const MOST_WAITING: usize = 24 * 1024 * 1024;
 const LOAD: Duration = Duration::from_secs(5);
 /// Pictures to wait for before deciding a stream's sound isn't coming.
 const PICTURES_WITHOUT_SOUND: usize = 25;
-const REPORT: Duration = Duration::from_secs(2);
+/// How long past the last picture's time to call it stopped.
+const STALLED: Duration = Duration::from_millis(400);
+const REPORT: Duration = Duration::from_secs(10);
 
 /// What a stream is, for setting up a decoder.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,6 +81,14 @@ pub enum News {
     Playing,
     /// The first picture is on screen.
     Shown,
+    /// The connection was lost, and why. What's been read carries on playing meanwhile.
+    Dropped(String),
+    /// It's connected again, this long after.
+    Resumed(Duration),
+    /// The picture has stopped, with nothing left to show.
+    Stalled,
+    /// It's moving again.
+    Moving,
     Failed(String),
 }
 
@@ -164,47 +175,6 @@ struct Waiting {
     items: Receiver<Result<Item, String>>,
     /// The bytes read and not yet decoded, wherever they're waiting. Reading pauses on this.
     bytes: Arc<AtomicUsize>,
-}
-
-fn size(item: &Item) -> usize {
-    if let Item::Packet(p) = item { p.data.len() } else { 0 }
-}
-
-fn read(source: &Source, closer: &Closer, tell: &Tell, items: &Sender<Result<Item, String>>, bytes: &AtomicUsize) {
-    let read = || -> Result<(), String> {
-        let started = Instant::now();
-        let mut stream = http::open(source, closer)?;
-        for (step, after) in &stream.steps {
-            tell.at(started + *after, News::Step((*step).into()));
-        }
-        let mut demuxer = Demuxer::default();
-        let mut buffer = vec![0; 64 * 1024];
-        let mut first = true;
-        loop {
-            let got = stream.read(&mut buffer)?;
-            if got == 0 {
-                return Err("the stream ended".into());
-            }
-            if std::mem::take(&mut first) {
-                tell.step(format!("first data, {}", if stream.kind.is_empty() { "no type" } else { &stream.kind }));
-                if buffer[..got].starts_with(b"#EXTM3U") {
-                    return Err("HLS streams can't be read yet".into());
-                }
-            }
-            for item in demuxer.feed(&buffer[..got]) {
-                bytes.fetch_add(size(&item), Ordering::Relaxed);
-                if items.send(Ok(item)).is_err() {
-                    return Ok(());
-                }
-            }
-            while bytes.load(Ordering::Relaxed) > MOST_WAITING && !closer.is_closed() {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-        }
-    };
-    if let Err(why) = read() {
-        let _ = items.send(Err(why));
-    }
 }
 
 impl Waiting {
@@ -352,8 +322,8 @@ fn run(
     let (sender, items) = channel();
     let bytes = Arc::new(AtomicUsize::new(0));
     let waiting = Waiting { items, bytes: bytes.clone() };
-    let reader = (closer.clone(), tell.clone());
-    std::thread::spawn(move || read(&source, &reader.0, &reader.1, &sender, &bytes));
+    let reader = Reader { source, closer: closer.clone(), tell: tell.clone(), items: sender, waiting: bytes };
+    std::thread::spawn(move || reader.run());
 
     if let Some(after) = after {
         after.wait();
@@ -392,6 +362,8 @@ fn play(
     }
     let asked = Instant::now();
     let (mut loaded, mut shown, mut dropped, mut at) = (false, 0, 0, 0);
+    // When the decoder last said the time, and the last picture's time if it's stopped there.
+    let (mut said, mut stalled) = (Instant::now(), None);
     let (mut fed, mut started) = (false, false);
     let mut ended: Option<String> = None;
     let mut reported = Instant::now();
@@ -410,7 +382,11 @@ fn play(
                 Event::Shown(more) => shown += more,
                 Event::Dropped(more) => dropped += more,
                 Event::At(time) => {
-                    at = time;
+                    (at, said) = (time, Instant::now());
+                    if stalled.is_some_and(|last| time > last) {
+                        stalled = None;
+                        tell.news(News::Moving);
+                    }
                     // The decoder only says so a few times a second, so count back to the start.
                     if !std::mem::replace(&mut started, true) {
                         let since = Duration::from_nanos(time.max(0) as u64);
@@ -431,6 +407,11 @@ fn play(
             if busy && !std::mem::replace(&mut fed, true) {
                 tell.news(News::Fed);
             }
+        }
+        let left = Duration::from_nanos((video.last - at).max(0) as u64);
+        if started && stalled.is_none() && video.packets.is_empty() && said.elapsed() > left + STALLED {
+            stalled = Some(video.last);
+            tell.news(News::Stalled);
         }
         if reported.elapsed() > REPORT {
             reported = Instant::now();
