@@ -49,7 +49,9 @@ impl Decoder for Pretend {
 
     fn play(&mut self) {
         self.did.lock().unwrap().push(Did::Play);
-        self.events.as_ref().unwrap().send(Event::Playing).unwrap();
+        let events = self.events.as_ref().unwrap();
+        events.send(Event::Playing).unwrap();
+        events.send(Event::Shown(1)).unwrap();
     }
 
     fn feed(&mut self, kind: Kind, time: i64, _: &[u8]) -> Fed {
@@ -60,10 +62,6 @@ impl Decoder for Pretend {
         }
         self.did.lock().unwrap().push(Did::Feed(kind, time));
         Fed::Taken
-    }
-
-    fn position(&self) -> Option<i64> {
-        None
     }
 
     fn unload(&mut self) {
@@ -97,7 +95,7 @@ fn a_stream_is_fed_in_order_from_its_first_picture() {
     wait("the pictures", || times(&did.lock().unwrap(), Kind::Video).len() == 19);
     let mut playing = false;
     while let Some(told) = session.next() {
-        playing |= matches!(told.news, News::Playing);
+        playing |= matches!(told.news, News::Shown);
         assert!(!matches!(told.news, News::Failed(_)), "{told:?}");
     }
     assert!(playing);
@@ -168,4 +166,48 @@ fn a_dead_channel_says_why() {
     });
     assert_eq!(failed.unwrap(), "the server refused the connection");
     assert!(did.lock().unwrap().is_empty());
+}
+
+/// Takes nothing, as a paused decoder does.
+struct Stuck;
+
+impl Decoder for Stuck {
+    fn load(&mut self, _: &Format, events: Sender<Event>) -> Result<(), String> {
+        events.send(Event::Loaded).map_err(|e| e.to_string())
+    }
+
+    fn play(&mut self) {}
+
+    fn feed(&mut self, _: Kind, _: i64, _: &[u8]) -> Fed {
+        Fed::Full
+    }
+
+    fn unload(&mut self) {}
+}
+
+#[test]
+fn a_provider_that_sends_a_long_backlog_doesnt_fill_the_memory() {
+    let data = std::fs::read(format!("{}/../stream/tests/data/mpeg2-576i-ac3.ts", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/live.ts", listener.local_addr().unwrap());
+    let sent = Arc::new(Mutex::new(0));
+    let count = sent.clone();
+    std::thread::spawn(move || {
+        let mut socket = listener.accept().unwrap().0;
+        let _ = socket.read(&mut [0; 1024]);
+        let _ = socket.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
+        while socket.write_all(&data).is_ok() {
+            *count.lock().unwrap() += data.len();
+        }
+    });
+    let session = Session::open(address, || Ok(Box::new(Stuck)), None);
+    let mut last = 0;
+    wait("the server to be held back", || {
+        std::thread::sleep(Duration::from_millis(300));
+        let now = *sent.lock().unwrap();
+        now > 0 && std::mem::replace(&mut last, now) == now
+    });
+    session.close().wait();
+    // What the app keeps, and what the two ends of the connection hold.
+    assert!((20..40).contains(&(last / 1024 / 1024)), "{last} bytes were taken");
 }

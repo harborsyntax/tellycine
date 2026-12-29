@@ -12,7 +12,7 @@ mod tour;
 use channels::Channel;
 use draw::{Colour, Draw};
 use frames::Frames;
-use own::OwnPlay;
+use own::{OwnPlay, TRIALS};
 use platform::device;
 use platform::keys::Key;
 use platform::window::{Event, Window, key_name};
@@ -91,7 +91,12 @@ fn run(started: Instant) -> Result<(), String> {
     if let Some(play) = &mut play {
         play.start(channel, &channels);
     }
-    let tour = asked("tour").then(|| Tour::new(channels.len(), Instant::now()));
+    let now = Instant::now();
+    let tour = if asked("trials") {
+        Some(Tour::of_trials(channels.len(), TRIALS.len(), now))
+    } else {
+        asked("tour").then(|| Tour::new(channels.len(), now))
+    };
     let result = watch(&window, &mut draw, &channels, &mut channel, &mut play, &mut own, tour);
     if let Some(play) = play {
         play.finish(&window);
@@ -136,15 +141,17 @@ fn watch(
         }
         if let (Some(running), Some(play), false) = (&mut tour, &mut *play, away) {
             match running.step(Instant::now(), play.playing(), play.status()) {
-                Some(Some(next)) => {
+                Some(Some((next, trial))) => {
                     *channel = next;
                     changed = true;
+                    play.trial(trial);
                     play.start(next, channels);
                 }
                 Some(None) => {
-                    for (channel, result) in running.results() {
-                        log!("tour: channel {} {}: {result}", channel + 1, channels[*channel].name);
+                    for ((channel, trial), result) in running.results() {
+                        log!("tour: channel {} {}, {}: {result}", channel + 1, channels[*channel].name, TRIALS[*trial]);
                     }
+                    play.trial(0);
                     log!("tour finished, {:?} MB used", device::memory_used());
                     tour = None;
                 }
@@ -238,7 +245,7 @@ fn watch(
                         }
                         Key::Blue if play.is_some() => {
                             let new = Tour::new(count, Instant::now());
-                            *channel = new.first();
+                            *channel = new.first().0;
                             if let Some(play) = play {
                                 play.start(*channel, channels);
                             }

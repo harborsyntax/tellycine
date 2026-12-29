@@ -13,8 +13,12 @@ const OBJECT: usize = 8192;
 pub enum Event<'a> {
     Loaded,
     Playing,
-    /// A picture was shown, by its time in nanoseconds.
-    Frame(i64),
+    /// The time of the picture on screen, in nanoseconds, a few times a second.
+    At(i64),
+    /// This many pictures have been shown since it last said.
+    Shown(usize),
+    /// How full its buffers are, many times a second.
+    Buffer,
     Dropped,
     Failed(String),
     Other {
@@ -39,7 +43,6 @@ struct Functions {
     load: unsafe extern "C" fn(*mut c_void, *const c_char, Callback, *mut c_void) -> bool,
     play: unsafe extern "C" fn(*mut c_void) -> bool,
     feed: unsafe extern "C" fn(*mut CppString, *mut c_void, *const c_char),
-    position: unsafe extern "C" fn(*mut c_void) -> i64,
     hdr: unsafe extern "C" fn(*mut c_void, *const c_char) -> bool,
     unload: unsafe extern "C" fn(*mut c_void) -> bool,
 }
@@ -72,11 +75,13 @@ unsafe extern "C" fn heard(kind: c_int, number: i64, text: *const c_char, listen
         (&*listener.cast::<Listener>(), text)
     };
     listener(match kind {
-        0x00 => Event::Frame(number),
+        0x00 => Event::At(number),
         0x12 | 0x13 => Event::Failed(format!("the TV's decoder failed: {number} {text}")),
         0x16 => Event::Loaded,
         0x1A => Event::Playing,
+        0x2C..=0x2E => Event::Buffer,
         0x30 => Event::Dropped,
+        0x31 => Event::Shown(number.max(0) as usize),
         _ => Event::Other { kind, number, text: &text },
     });
 }
@@ -112,7 +117,6 @@ impl Starfish {
                 load: function!(c"_ZN17StarfishMediaAPIs4LoadEPKcPFvixS1_PvES2_"),
                 play: function!(c"_ZN17StarfishMediaAPIs4PlayEv"),
                 feed: function!(c"_ZN17StarfishMediaAPIs4FeedB5cxx11EPKc"),
-                position: function!(c"_ZN17StarfishMediaAPIs18getCurrentPlaytimeEv"),
                 hdr: function!(c"_ZN17StarfishMediaAPIs10setHdrInfoEPKc"),
                 unload: function!(c"_ZN17StarfishMediaAPIs6UnloadEv"),
             };
@@ -186,12 +190,6 @@ impl Starfish {
         } else {
             Fed::Refused(answer)
         }
-    }
-
-    /// The time of what's on screen, in nanoseconds.
-    pub fn position(&self) -> i64 {
-        // SAFETY: the object is constructed, and asking the time doesn't change it.
-        unsafe { (self.functions.position)(self.object.as_ptr().cast_mut().cast()) }
     }
 
     pub fn unload(&mut self) {

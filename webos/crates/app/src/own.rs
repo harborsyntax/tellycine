@@ -15,6 +15,37 @@ struct TvDecoder {
     starfish: Starfish,
     app: String,
     window: String,
+    trial: usize,
+}
+
+/// Settings of LG's player to compare, for how soon the first picture appears. The first is what's
+/// used otherwise.
+pub const TRIALS: [&str; 7] = [
+    "as usual",
+    "no kind of transmission",
+    "transmission WEBRTC",
+    "low delay mode",
+    "not paused at decode time",
+    "small buffers",
+    "no sound",
+];
+
+fn change(payload: &mut Value, trial: usize) {
+    let option = &mut payload["args"][0]["option"];
+    match trial {
+        1 => {
+            option.as_object_mut().map(|o| o.remove("transmission"));
+        }
+        2 => option["transmission"]["contentsType"] = "WEBRTC".into(),
+        3 => option["lowDelayMode"] = true.into(),
+        4 => option["externalStreamingInfo"]["contents"]["esInfo"]["pauseAtDecodeTime"] = false.into(),
+        5 => {
+            let sizes = &mut option["externalStreamingInfo"]["bufferingCtrInfo"];
+            sizes["srcBufferLevelVideo"] = json!({ "minimum": 1, "maximum": 1024 * 1024 });
+            sizes["srcBufferLevelAudio"] = json!({ "minimum": 1, "maximum": 32 * 1024 });
+        }
+        _ => {}
+    }
 }
 
 fn sound(codec: Codec, channels: u8, rate: u32) -> (&'static str, Option<(&'static str, Value)>) {
@@ -120,12 +151,20 @@ fn hdr(format: &Format) -> Option<Value> {
 
 impl Decoder for TvDecoder {
     fn load(&mut self, format: &Format, events: Sender<Event>) -> Result<(), String> {
-        let payload = payload(format, &self.app, &self.window).ok_or("this kind of video can't be decoded yet")?;
+        let mut format = format.clone();
+        if self.trial == 6 {
+            format.audio = None;
+        }
+        let format = &format;
+        let mut payload = payload(format, &self.app, &self.window).ok_or("this kind of video can't be decoded yet")?;
+        change(&mut payload, self.trial);
         self.starfish.load(&payload.to_string(), move |event| {
             let _ = events.send(match event {
                 starfish::Event::Loaded => Event::Loaded,
                 starfish::Event::Playing => Event::Playing,
-                starfish::Event::Frame(time) => Event::Shown(time),
+                starfish::Event::At(time) => Event::At(time),
+                starfish::Event::Shown(more) => Event::Shown(more),
+                starfish::Event::Buffer => return,
                 starfish::Event::Failed(why) => Event::Failed(why),
                 starfish::Event::Dropped => Event::Said("a picture was dropped".into()),
                 starfish::Event::Other { kind, number, text } => Event::Said(format!("news {kind}: {number} {text}")),
@@ -142,16 +181,15 @@ impl Decoder for TvDecoder {
     }
 
     fn feed(&mut self, kind: Kind, time: i64, data: &[u8]) -> Fed {
+        if kind == Kind::Audio && self.trial == 6 {
+            return Fed::Taken;
+        }
         let kind = if kind == Kind::Video { 1 } else { 2 };
         match self.starfish.feed(kind, time, data) {
             starfish::Fed::Taken => Fed::Taken,
             starfish::Fed::Full => Fed::Full,
             starfish::Fed::Refused(why) => Fed::Refused(why),
         }
-    }
-
-    fn position(&self) -> Option<i64> {
-        Some(self.starfish.position())
     }
 
     fn unload(&mut self) {
@@ -169,7 +207,10 @@ pub struct OwnPlay {
     playing: bool,
     status: String,
     picture: String,
+    /// How long after asking the decoder was first given anything, in milliseconds.
+    fed: u128,
     said: usize,
+    trial: usize,
 }
 
 impl OwnPlay {
@@ -186,7 +227,9 @@ impl OwnPlay {
             playing: false,
             status: String::new(),
             picture: String::new(),
+            fed: 0,
             said: 0,
+            trial: 0,
         })
     }
 }
@@ -198,10 +241,10 @@ impl Playback for OwnPlay {
         self.current = index;
         self.status = "Opening...".into();
         self.said = 0;
-        log!("channel {}: {}", index + 1, channels[index].name);
-        let (app, window) = (self.app.clone(), self.video.id());
+        log!("channel {}: {}, {}", index + 1, channels[index].name, TRIALS[self.trial]);
+        let (app, window, trial) = (self.app.clone(), self.video.id(), self.trial);
         let decoder = move || -> Result<Box<dyn Decoder>, String> {
-            Ok(Box::new(TvDecoder { starfish: Starfish::new()?, app, window }))
+            Ok(Box::new(TvDecoder { starfish: Starfish::new()?, app, window, trial }))
         };
         self.session = Some(Session::open(channels[index].address.clone(), decoder, self.closing.take()));
     }
@@ -235,12 +278,16 @@ impl Playback for OwnPlay {
                     self.picture = format!("{}x{} {scan} {rate} fps {:?}", p.width, p.height, format.video);
                     place(window, &self.video, (p.width as i32, p.height as i32));
                 }
-                News::Playing => {
-                    log!("  {after} ms playing");
-                    if !self.playing {
-                        self.playing = true;
-                        self.status = format!("Playing after {after} ms, {}", self.picture);
-                    }
+                News::Fed => {
+                    log!("  {after} ms first data fed");
+                    self.fed = after;
+                }
+                News::Playing => log!("  {after} ms playing"),
+                News::Shown => {
+                    log!("  {after} ms first picture shown");
+                    self.playing = true;
+                    let decoding = after.saturating_sub(self.fed);
+                    self.status = format!("Picture after {after} ms ({decoding} decoding), {}", self.picture);
                 }
                 News::Failed(why) => {
                     let why = hide(&why, &channels[self.current]);
@@ -251,6 +298,10 @@ impl Playback for OwnPlay {
             }
         }
         changed
+    }
+
+    fn trial(&mut self, number: usize) {
+        self.trial = number;
     }
 
     fn playing(&self) -> bool {

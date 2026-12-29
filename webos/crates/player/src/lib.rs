@@ -48,8 +48,10 @@ pub enum Fed {
 pub enum Event {
     Loaded,
     Playing,
-    /// A picture reached the screen, by its time in the stream.
-    Shown(i64),
+    /// This many more pictures have reached the screen.
+    Shown(usize),
+    /// The time of the picture on screen, now and then.
+    At(i64),
     Failed(String),
     /// Anything else, for the log.
     Said(String),
@@ -60,8 +62,6 @@ pub trait Decoder: Send {
     fn load(&mut self, format: &Format, events: Sender<Event>) -> Result<(), String>;
     fn play(&mut self);
     fn feed(&mut self, kind: Kind, time: i64, data: &[u8]) -> Fed;
-    /// The time of what's on screen.
-    fn position(&self) -> Option<i64>;
     /// Lets go of the TV's decoder, before returning.
     fn unload(&mut self);
 }
@@ -70,7 +70,12 @@ pub trait Decoder: Send {
 pub enum News {
     Step(String),
     Format(Format),
+    /// The decoder has been given its first data.
+    Fed,
+    /// The decoder says it's playing, which can be well before there's a picture.
     Playing,
+    /// The first picture is on screen.
+    Shown,
     Failed(String),
 }
 
@@ -152,9 +157,10 @@ impl Tell {
     }
 }
 
-/// What the reading thread hands over, with the bytes it's holding.
+/// What the reading thread hands over.
 struct Waiting {
     items: Receiver<Result<Item, String>>,
+    /// The bytes read and not yet decoded, wherever they're waiting. Reading pauses on this.
     bytes: Arc<AtomicUsize>,
 }
 
@@ -205,14 +211,18 @@ impl Waiting {
             return Err("closed".into());
         }
         match self.items.recv_timeout(wait) {
-            Ok(Ok(item)) => {
-                self.bytes.fetch_sub(size(&item), Ordering::Relaxed);
-                Ok(Some(item))
-            }
+            Ok(Ok(item)) => Ok(Some(item)),
             Ok(Err(why)) => Err(why),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err("reading stopped".into()),
         }
+    }
+}
+
+impl Waiting {
+    /// These bytes have been decoded, or weren't needed.
+    fn done(&self, bytes: usize) {
+        self.bytes.fetch_sub(bytes, Ordering::Relaxed);
     }
 }
 
@@ -249,7 +259,7 @@ fn opening(waiting: &Waiting, closer: &Closer, tell: &Tell) -> Result<Opening, S
                     tell.step("this sound can't be decoded yet, so it plays without");
                 }
                 (found, sound, pictures) = (None, None, 0);
-                packets.clear();
+                waiting.done(packets.drain(..).map(|p: Packet| p.data.len()).sum());
             }
             Some(Item::Packet(packet)) => {
                 let is = |track: &Option<Track>| track.as_ref().is_some_and(|t| t.pid == packet.pid);
@@ -262,6 +272,7 @@ fn opening(waiting: &Waiting, closer: &Closer, tell: &Tell) -> Result<Opening, S
                         tell.step("first complete picture");
                     }
                     if found.is_none() {
+                        waiting.done(packet.data.len());
                         continue;
                     }
                     pictures += 1;
@@ -270,6 +281,7 @@ fn opening(waiting: &Waiting, closer: &Closer, tell: &Tell) -> Result<Opening, S
                         sound = audio::describe(track.codec, &packet.data);
                     }
                 } else {
+                    waiting.done(packet.data.len());
                     continue;
                 }
                 packets.push(packet);
@@ -299,18 +311,20 @@ struct Queue {
 }
 
 impl Queue {
-    fn push(&mut self, packet: Packet, start: i64) {
+    fn push(&mut self, packet: Packet, start: i64, waiting: &Waiting) {
         // Without a time of its own, it goes with the one before.
         let time = packet.pts.map_or(self.last, |pts| (pts - start) * 100_000 / 9);
         // From before the first picture: sound for nothing, or pictures that need an earlier one.
         if time >= 0 {
             self.last = time;
             self.packets.push_back((time, packet.data));
+        } else {
+            waiting.done(packet.data.len());
         }
     }
 
     /// Feeds until the decoder is full. True if it took anything.
-    fn feed(&mut self, kind: Kind, decoder: &mut dyn Decoder, tell: &Tell) -> bool {
+    fn feed(&mut self, kind: Kind, decoder: &mut dyn Decoder, waiting: &Waiting, tell: &Tell) -> bool {
         let mut any = false;
         while let Some((time, data)) = self.packets.front() {
             match decoder.feed(kind, *time, data) {
@@ -319,6 +333,7 @@ impl Queue {
                 Fed::Refused(why) => tell.step(format!("{kind:?} refused: {why}")),
             }
             any = true;
+            waiting.done(data.len());
             self.packets.pop_front();
         }
         any
@@ -363,16 +378,18 @@ fn play(
     let (mut video, mut audio) = (Queue::default(), Queue::default());
     let sort = |packet: Packet, video: &mut Queue, audio: &mut Queue| {
         if packet.pid == opening.video {
-            video.push(packet, opening.start);
+            video.push(packet, opening.start, waiting);
         } else if Some(packet.pid) == opening.audio {
-            audio.push(packet, opening.start);
+            audio.push(packet, opening.start, waiting);
+        } else {
+            waiting.done(packet.data.len());
         }
     };
     for packet in opening.packets {
         sort(packet, &mut video, &mut audio);
     }
     let asked = Instant::now();
-    let (mut loaded, mut fed, mut shown) = (false, false, 0);
+    let (mut loaded, mut fed, mut shown, mut at) = (false, false, 0, 0);
     let mut ended: Option<String> = None;
     let mut reported = Instant::now();
     loop {
@@ -387,12 +404,13 @@ fn play(
                     decoder.play();
                 }
                 Event::Playing => tell.news(News::Playing),
-                Event::Shown(time) => {
+                Event::Shown(more) => {
                     if shown == 0 {
-                        tell.step(format!("first picture shown, {} ms into the stream", time / 1_000_000));
+                        tell.news(News::Shown);
                     }
-                    shown += 1;
+                    shown += more;
                 }
+                Event::At(time) => at = time,
                 Event::Failed(why) => return Err(why),
                 Event::Said(what) => tell.step(what),
             }
@@ -402,16 +420,16 @@ fn play(
         }
         let mut busy = false;
         if loaded {
-            busy = video.feed(Kind::Video, decoder, tell) | audio.feed(Kind::Audio, decoder, tell);
+            busy = video.feed(Kind::Video, decoder, waiting, tell) | audio.feed(Kind::Audio, decoder, waiting, tell);
             if busy && !std::mem::replace(&mut fed, true) {
-                tell.step("first data fed");
+                tell.news(News::Fed);
             }
         }
         if reported.elapsed() > REPORT {
             reported = Instant::now();
-            let ahead = decoder.position().map(|p| (video.last - p) / 1_000_000);
-            let held = video.packets.len() + audio.packets.len();
-            tell.step(format!("{shown} pictures shown, {ahead:?} ms ahead of the screen, {held} packets waiting"));
+            let ahead = (video.last - at) / 1_000_000;
+            let held = waiting.bytes.load(Ordering::Relaxed) / 1024;
+            tell.step(format!("{shown} pictures shown, {ahead} ms read ahead, {held} KB waiting"));
         }
         if ended.is_some() {
             std::thread::sleep(Duration::from_millis(5));
