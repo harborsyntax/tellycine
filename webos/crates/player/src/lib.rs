@@ -9,7 +9,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use stream::audio::{self, Sound};
-use stream::http::{self, Closer};
+use stream::http::{self, Closer, Source};
 use stream::ts::{Codec, Demuxer, Item, Packet, Track};
 use stream::video::{self, Mastering, Picture};
 
@@ -106,7 +106,7 @@ impl Session {
     /// Starts a stream. `decoder` is made on the session's own thread. If `after` is still closing,
     /// connecting doesn't wait for it but decoding does.
     pub fn open(
-        address: String,
+        source: Source,
         decoder: impl FnOnce() -> Result<Box<dyn Decoder>, String> + Send + 'static,
         after: Option<Closing>,
     ) -> Session {
@@ -115,7 +115,7 @@ impl Session {
         let tell = Tell(sender);
         let session = closer.clone();
         let thread = std::thread::spawn(move || {
-            if let Err(why) = run(address, decoder, after, &session, &tell)
+            if let Err(why) = run(source, decoder, after, &session, &tell)
                 && !session.is_closed()
             {
                 tell.news(News::Failed(why));
@@ -170,10 +170,10 @@ fn size(item: &Item) -> usize {
     if let Item::Packet(p) = item { p.data.len() } else { 0 }
 }
 
-fn read(address: &str, closer: &Closer, tell: &Tell, items: &Sender<Result<Item, String>>, bytes: &AtomicUsize) {
+fn read(source: &Source, closer: &Closer, tell: &Tell, items: &Sender<Result<Item, String>>, bytes: &AtomicUsize) {
     let read = || -> Result<(), String> {
         let started = Instant::now();
-        let mut stream = http::open(address, closer)?;
+        let mut stream = http::open(source, closer)?;
         for (step, after) in &stream.steps {
             tell.at(started + *after, News::Step((*step).into()));
         }
@@ -343,7 +343,7 @@ impl Queue {
 }
 
 fn run(
-    address: String,
+    source: Source,
     decoder: impl FnOnce() -> Result<Box<dyn Decoder>, String>,
     after: Option<Closing>,
     closer: &Closer,
@@ -353,7 +353,7 @@ fn run(
     let bytes = Arc::new(AtomicUsize::new(0));
     let waiting = Waiting { items, bytes: bytes.clone() };
     let reader = (closer.clone(), tell.clone());
-    std::thread::spawn(move || read(&address, &reader.0, &reader.1, &sender, &bytes));
+    std::thread::spawn(move || read(&source, &reader.0, &reader.1, &sender, &bytes));
 
     if let Some(after) = after {
         after.wait();

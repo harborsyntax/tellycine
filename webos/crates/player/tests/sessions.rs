@@ -6,6 +6,7 @@ use std::net::TcpListener;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use stream::http::Source;
 use stream::ts::Codec;
 
 /// Serves a file, then holds the connection open as a live channel would.
@@ -71,7 +72,7 @@ impl Decoder for Pretend {
 
 fn open(address: String, did: &Arc<Mutex<Vec<Did>>>, after: Option<Closing>) -> Session {
     let did = did.clone();
-    Session::open(address, move || Ok(Box::new(Pretend { did, events: None, offers: 0 })), after)
+    Session::open(Source::new(address), move || Ok(Box::new(Pretend { did, events: None, offers: 0 })), after)
 }
 
 fn wait(what: &str, mut done: impl FnMut() -> bool) {
@@ -200,7 +201,7 @@ fn a_provider_that_sends_a_long_backlog_doesnt_fill_the_memory() {
             *count.lock().unwrap() += data.len();
         }
     });
-    let session = Session::open(address, || Ok(Box::new(Stuck)), None);
+    let session = Session::open(Source::new(address), || Ok(Box::new(Stuck)), None);
     let mut last = 0;
     wait("the server to be held back", || {
         std::thread::sleep(Duration::from_millis(300));

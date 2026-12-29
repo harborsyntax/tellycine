@@ -1,0 +1,64 @@
+//! `playlists.txt`, which names the playlists until they can be added on the TV. One a line:
+//!
+//! ```text
+//! My provider = http://example.com/get.php?username=me&password=secret&type=m3u_plus
+//! Another = http://example.com:8080 me secret
+//! ```
+
+#[derive(Clone, PartialEq)]
+pub struct Named {
+    pub name: String,
+    pub address: String,
+    pub login: Option<(String, String)>,
+}
+
+/// The playlists in the file, and the numbers of any lines that aren't one.
+pub fn read(text: &str) -> (Vec<Named>, Vec<usize>) {
+    let (mut playlists, mut wrong) = (Vec::new(), Vec::new());
+    for (i, line) in text.trim_start_matches('\u{feff}').lines().map(str::trim).enumerate() {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let playlist = line.split_once('=').and_then(|(name, rest)| {
+            let words: Vec<&str> = rest.split_whitespace().collect();
+            let name = name.trim();
+            // Names are shown and logged, so one that's really an address isn't taken.
+            if name.is_empty() || name.contains("://") {
+                return None;
+            }
+            match words[..] {
+                [address] if address.contains("://") => {
+                    Some(Named { name: name.into(), address: address.into(), login: None })
+                }
+                [server, username, password] => Some(Named {
+                    name: name.into(),
+                    address: server.into(),
+                    login: Some((username.into(), password.into())),
+                }),
+                _ => None,
+            }
+        });
+        match playlist {
+            Some(playlist) => playlists.push(playlist),
+            None => wrong.push(i + 1),
+        }
+    }
+    (playlists, wrong)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_and_logins_are_read_and_mistakes_pointed_out() {
+        let (playlists, wrong) = read(
+            "\u{feff}# mine\r\n\r\nOne = http://h/get.php?username=a&password=b\r\nTwo Three = h:8080  me  s=cret\r\n\
+             http://h/x?a=b\r\nFour = nothing\r\nFive\r\n",
+        );
+        assert_eq!(playlists.len(), 2);
+        assert_eq!(playlists[0].address, "http://h/get.php?username=a&password=b");
+        assert!(playlists[1].login == Some(("me".into(), "s=cret".into())) && playlists[1].name == "Two Three");
+        assert_eq!(wrong, [5, 6, 7]);
+    }
+}

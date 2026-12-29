@@ -14,6 +14,23 @@ const REDIRECTS: usize = 5;
 /// The Android app's default, which providers are known to accept.
 pub const USER_AGENT: &str = "VLC/3.0.20 LibVLC/3.0.20";
 
+/// An address, and what to tell its server.
+#[derive(Clone, Default, PartialEq)]
+pub struct Source {
+    pub address: String,
+    /// `USER_AGENT` without.
+    pub user_agent: Option<String>,
+    pub referrer: Option<String>,
+    /// How long to wait for the server, where it may need longer than usual.
+    pub patience: Option<Duration>,
+}
+
+impl Source {
+    pub fn new(address: impl Into<String>) -> Source {
+        Source { address: address.into(), ..Source::default() }
+    }
+}
+
 /// Closes a stream from another thread, even while it's connecting or waiting for data.
 #[derive(Clone, Default)]
 pub struct Closer(Arc<Mutex<(bool, Option<TcpStream>)>>);
@@ -68,6 +85,8 @@ pub struct Stream {
     body: BufReader<Socket>,
     /// How much of the current chunk is left, for a server that sends in chunks.
     chunk: Option<usize>,
+    /// How much is left, for a server that says how much there is.
+    left: Option<u64>,
     pub kind: String,
     /// What each step was, and how long after the start it finished.
     pub steps: Vec<(&'static str, Duration)>,
@@ -79,6 +98,8 @@ struct Address {
     host: String,
     port: u16,
     path: String,
+    /// The login in front of the server's name, as it goes in the request.
+    login: Option<String>,
 }
 
 fn parse(address: &str) -> Result<Address, String> {
@@ -90,9 +111,7 @@ fn parse(address: &str) -> Result<Address, String> {
     };
     let rest = rest.split('#').next().unwrap_or_default();
     let (host, path) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
-    if host.contains('@') {
-        return Err("a login in front of the server's name isn't supported yet".into());
-    }
+    let (login, host) = host.rsplit_once('@').map_or((None, host), |(login, host)| (Some(base64(login)), host));
     let port = if secure { 443 } else { 80 };
     let (host, port) = match host.rsplit_once(':') {
         Some((name, number)) if !number.contains(']') => {
@@ -104,7 +123,29 @@ fn parse(address: &str) -> Result<Address, String> {
         return Err("the address has no server".into());
     }
     let path = if path.starts_with('/') { path.to_owned() } else { format!("/{path}") };
-    Ok(Address { secure, host: host.to_owned(), port, path: path.replace(' ', "%20") })
+    Ok(Address { secure, host: host.to_owned(), port, path: path.replace(' ', "%20"), login })
+}
+
+/// A login for the `Authorization` header, from an address where parts may be percent-encoded.
+fn base64(login: &str) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = Vec::new();
+    let mut rest = login.as_bytes();
+    while let [first, tail @ ..] = rest {
+        let hex = tail.get(..2).and_then(|h| std::str::from_utf8(h).ok()).and_then(|h| u8::from_str_radix(h, 16).ok());
+        let coded = hex.filter(|_| *first == b'%');
+        bytes.push(coded.unwrap_or(*first));
+        rest = if coded.is_some() { &tail[2..] } else { tail };
+    }
+    let mut out = String::new();
+    for three in bytes.chunks(3) {
+        let all = three.iter().fold(0, |all, b| all << 8 | u32::from(*b)) << (8 * (3 - three.len()));
+        for i in 0..4 {
+            let letter = LETTERS[(all >> (18 - 6 * i) & 63) as usize] as char;
+            out.push(if i <= three.len() { letter } else { '=' });
+        }
+    }
+    out
 }
 
 /// Where a redirect goes, which may be written relative to where it came from.
@@ -153,14 +194,14 @@ fn why(e: &std::io::Error) -> String {
     }
 }
 
-pub fn open(address: &str, closer: &Closer) -> Result<Stream, String> {
+pub fn open(source: &Source, closer: &Closer) -> Result<Stream, String> {
     let started = Instant::now();
     let mut steps = Vec::new();
-    let mut address = address.to_owned();
+    let mut address = source.address.clone();
     for _ in 0..=REDIRECTS {
         let to = parse(&address)?;
-        let socket = connect(&to, closer, started, &mut steps)?;
-        let (body, status, headers) = ask(socket, &to)?;
+        let socket = connect(&to, closer, source.patience.unwrap_or(READ), started, &mut steps)?;
+        let (body, status, headers) = ask(socket, &to, source)?;
         steps.push(("answered", started.elapsed()));
         let header = |name: &str| headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
         match (status, header("location")) {
@@ -168,7 +209,8 @@ pub fn open(address: &str, closer: &Closer) -> Result<Stream, String> {
             (200 | 206, _) => {
                 let chunked = header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
                 let kind = header("content-type").unwrap_or_default().to_owned();
-                return Ok(Stream { body, chunk: chunked.then_some(0), kind, steps });
+                let left = header("content-length").and_then(|v| v.parse().ok()).filter(|_| !chunked);
+                return Ok(Stream { body, chunk: chunked.then_some(0), left, kind, steps });
             }
             _ => return Err(format!("the server answered {status}")),
         }
@@ -179,6 +221,7 @@ pub fn open(address: &str, closer: &Closer) -> Result<Stream, String> {
 fn connect(
     to: &Address,
     closer: &Closer,
+    patience: Duration,
     started: Instant,
     steps: &mut Vec<(&'static str, Duration)>,
 ) -> Result<Socket, String> {
@@ -202,7 +245,7 @@ fn connect(
     let socket = socket.ok_or(failure)?;
     closer.watch(&socket)?;
     let _ = socket.set_nodelay(true);
-    socket.set_read_timeout(Some(READ)).map_err(|e| why(&e))?;
+    socket.set_read_timeout(Some(patience)).map_err(|e| why(&e))?;
     socket.set_write_timeout(Some(READ)).map_err(|e| why(&e))?;
     steps.push(("connected", started.elapsed()));
     if !to.secure {
@@ -215,13 +258,23 @@ fn connect(
 
 type Answer = (BufReader<Socket>, u16, Vec<(String, String)>);
 
-fn ask(mut socket: Socket, to: &Address) -> Result<Answer, String> {
+fn ask(mut socket: Socket, to: &Address, source: &Source) -> Result<Answer, String> {
     let usual = to.port == if to.secure { 443 } else { 80 };
     let port = if usual { String::new() } else { format!(":{}", to.port) };
-    let request = format!(
-        "GET {} HTTP/1.1\r\nHost: {}{port}\r\nUser-Agent: {USER_AGENT}\r\nAccept: */*\r\nConnection: close\r\n\r\n",
+    // From a playlist, so without the line ends that would let it add headers of its own.
+    let clean = |text: &str| text.replace(['\r', '\n'], "");
+    let user_agent = clean(source.user_agent.as_deref().unwrap_or(USER_AGENT));
+    let mut request = format!(
+        "GET {} HTTP/1.1\r\nHost: {}{port}\r\nUser-Agent: {user_agent}\r\nAccept: */*\r\nConnection: close\r\n",
         to.path, to.host
     );
+    if let Some(referrer) = &source.referrer {
+        request += &format!("Referer: {}\r\n", clean(referrer));
+    }
+    if let Some(login) = &to.login {
+        request += &format!("Authorization: Basic {login}\r\n");
+    }
+    request += "\r\n";
     socket.send(request.as_bytes()).map_err(|e| why(&e))?;
     let mut body = BufReader::with_capacity(64 * 1024, socket);
     let mut line = || -> Result<String, String> {
@@ -250,7 +303,14 @@ impl Stream {
     /// The next of the stream. 0 at its end.
     pub fn read(&mut self, buffer: &mut [u8]) -> Result<usize, String> {
         let Some(left) = self.chunk else {
-            return self.body.read(buffer).map_err(|e| why(&e));
+            let got = self.body.read(buffer).map_err(|e| why(&e))?;
+            if let Some(left) = &mut self.left {
+                if got == 0 && *left > 0 && !buffer.is_empty() {
+                    return Err("the server hung up".into());
+                }
+                *left = left.saturating_sub(got as u64);
+            }
+            return Ok(got);
         };
         let left = if left > 0 { left } else { self.next_chunk()? };
         if left == 0 {
@@ -274,6 +334,13 @@ impl Stream {
         (&mut self.body).take(1024).read_line(&mut line).map_err(|e| why(&e))?;
         let size = line.split(';').next().unwrap_or_default().trim();
         usize::from_str_radix(size, 16).map_err(|_| "the server's chunks can't be read".into())
+    }
+}
+
+/// For reading a download as it arrives.
+impl Read for Stream {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        Stream::read(self, buffer).map_err(std::io::Error::other)
     }
 }
 
@@ -322,11 +389,21 @@ mod tests {
              5\r\nhello\r\nA;x=1\r\n over there\r\n0\r\n\r\n"
                 .replace("A;", "B;"),
         ]);
-        let mut stream = open(&format!("{address}/live/a b.ts"), &Closer::default()).unwrap();
+        let source = Source {
+            user_agent: Some("Own/1\r\nX: y".into()),
+            referrer: Some("http://ref".into()),
+            ..Source::new(format!("{}/live/a b.ts", address.replace("://", "://us%20er:p:w@")))
+        };
+        let mut stream = open(&source, &Closer::default()).unwrap();
         assert_eq!(all(&mut stream), "hello over there");
         assert_eq!(stream.kind, "video/mp2t");
         let requests = requests.join().unwrap();
         assert!(requests[0].starts_with("GET /live/a%20b.ts HTTP/1.1\r\n"));
+        assert!(requests[0].contains("\r\nUser-Agent: Own/1X: y\r\n"));
+        assert!(requests[0].contains("\r\nReferer: http://ref\r\n"));
+        assert!(requests[0].contains("\r\nAuthorization: Basic dXMgZXI6cDp3\r\n"), "{}", requests[0]);
+        // Not passed on to wherever it redirects.
+        assert!(!requests[1].contains("Authorization"));
         assert!(requests[1].starts_with("GET /real?token=1 HTTP/1.1\r\n"));
     }
 
@@ -334,10 +411,10 @@ mod tests {
     fn an_error_says_why_but_not_where() {
         let (address, _) = server(vec!["HTTP/1.1 403 Forbidden\r\n\r\n".into()]);
         assert_eq!(
-            open(&format!("{address}/user/pass/1.ts"), &Closer::default()).err().unwrap(),
+            open(&Source::new(format!("{address}/user/pass/1.ts")), &Closer::default()).err().unwrap(),
             "the server answered 403"
         );
-        let gone = open("http://nowhere.invalid/user/pass/1.ts", &Closer::default()).err().unwrap();
+        let gone = open(&Source::new("http://nowhere.invalid/user/pass/1.ts"), &Closer::default()).err().unwrap();
         assert_eq!(gone, "the server's name wasn't found");
     }
 
@@ -351,7 +428,8 @@ mod tests {
             socket // held open, sending nothing more
         });
         let closer = Closer::default();
-        let mut stream = open(&address, &closer).unwrap();
+        let source = Source::new(address);
+        let mut stream = open(&source, &closer).unwrap();
         let mut buffer = [0; 8];
         assert_eq!(stream.read(&mut buffer), Ok(1));
         let started = Instant::now();
@@ -362,14 +440,26 @@ mod tests {
         });
         assert!(matches!(stream.read(&mut buffer), Ok(0) | Err(_)));
         assert!(started.elapsed() < Duration::from_secs(2));
-        assert!(open(&address, &closer).is_err());
+        assert!(open(&source, &closer).is_err());
         drop(server.join());
+    }
+
+    #[test]
+    fn a_download_cut_short_isnt_taken_for_all_of_it() {
+        let answer = |length: usize| format!("HTTP/1.1 200 OK\r\nContent-Length: {length}\r\n\r\nhello");
+        let (address, _) = server(vec![answer(5), answer(9)]);
+        let mut text = String::new();
+        let mut get = || open(&Source::new(&address), &Closer::default()).unwrap().read_to_string(&mut text);
+        assert_eq!(get().unwrap(), 5);
+        assert!(get().is_err());
     }
 
     #[test]
     fn addresses_are_taken_apart() {
         let to = parse("https://tv.example:8443?a=1#x").unwrap();
-        assert_eq!(to, Address { secure: true, host: "tv.example".into(), port: 8443, path: "/?a=1".into() });
+        let is = Address { secure: true, host: "tv.example".into(), port: 8443, path: "/?a=1".into(), login: None };
+        assert_eq!(to, is);
+        assert_eq!(["a", "ab", "abc", "%61%zz"].map(base64), ["YQ==", "YWI=", "YWJj", "YSV6eg=="]);
         assert_eq!(parse("http://[::1]/x").unwrap().port, 80);
         let from = parse("http://a/one/two.ts?q=/z").unwrap();
         assert_eq!(follow(&from, "three.ts"), "http://a:80/one/three.ts");
