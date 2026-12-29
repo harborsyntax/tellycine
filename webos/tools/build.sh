@@ -6,6 +6,9 @@ cd "$(dirname "$0")/.."
 export WEBOS_SDK=${WEBOS_SDK:-$HOME/webos-sdk}
 target=armv7-unknown-linux-gnueabi
 export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=$WEBOS_SDK/bin/arm-webos-linux-gnueabi-gcc
+# For the parts of the TLS library that are C.
+export CC_armv7_unknown_linux_gnueabi=$WEBOS_SDK/bin/arm-webos-linux-gnueabi-gcc
+export AR_armv7_unknown_linux_gnueabi=$WEBOS_SDK/bin/arm-webos-linux-gnueabi-ar
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
 if ! grep -q "\"version\": \"$version\"" ipk/appinfo.json; then

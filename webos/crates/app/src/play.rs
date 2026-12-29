@@ -16,7 +16,28 @@ enum State {
     Closing,
 }
 
-pub struct Play {
+/// One of the two ways to play a channel.
+pub trait Playback {
+    /// Changes to a channel.
+    fn start(&mut self, index: usize, channels: &[Channel]);
+    /// Leaves nothing playing.
+    fn stop(&mut self);
+    /// Takes what's happened since last time. True if there's something new to draw.
+    fn update(&mut self, window: &Window, channels: &[Channel]) -> bool;
+    fn playing(&self) -> bool;
+    fn status(&self) -> &str;
+    fn finish(self: Box<Self>, window: &Window);
+}
+
+pub fn place(window: &Window, video: &VideoWindow, picture: (i32, i32)) {
+    let to = fit(picture, window.size());
+    match window.place_video(video, picture, to) {
+        Ok(()) => log!("video: {}x{} shown at {to:?}", picture.0, picture.1),
+        Err(e) => log!("{e}"),
+    }
+}
+
+pub struct TvPlay {
     player: TvPlayer,
     video: VideoWindow,
     state: State,
@@ -27,8 +48,8 @@ pub struct Play {
     /// The channel playing, or being opened.
     current: usize,
     asked: Instant,
-    pub playing: bool,
-    pub status: String,
+    playing: bool,
+    status: String,
     picture: Option<String>,
     seen: Vec<String>,
 }
@@ -50,12 +71,12 @@ fn fit(picture: (i32, i32), window: (i32, i32)) -> [i32; 4] {
     }
 }
 
-impl Play {
-    pub fn new(window: &Window, app: &str) -> Result<Play, String> {
+impl TvPlay {
+    pub fn new(window: &Window, app: &str) -> Result<TvPlay, String> {
         let player = TvPlayer::new(app)?;
         let video = window.open_video()?;
         log!("video window: {}", video.id());
-        let play = Play {
+        let play = TvPlay {
             player,
             video,
             state: State::Idle,
@@ -68,40 +89,8 @@ impl Play {
             picture: None,
             seen: Vec::new(),
         };
-        play.place(window, (1920, 1080));
+        place(window, &play.video, (1920, 1080));
         Ok(play)
-    }
-
-    fn place(&self, window: &Window, picture: (i32, i32)) {
-        let to = fit(picture, window.size());
-        match window.place_video(&self.video, picture, to) {
-            Ok(()) => log!("video: {}x{} shown at {to:?}", picture.0, picture.1),
-            Err(e) => log!("{e}"),
-        }
-    }
-
-    /// Changes to a channel. While another is opening or closing, that finishes first.
-    pub fn start(&mut self, index: usize, channels: &[Channel]) {
-        self.asked = Instant::now();
-        self.playing = false;
-        self.status = "Opening...".into();
-        self.wanted = Some(index);
-        self.stopped = false;
-        log!("channel {}: {}", index + 1, channels[index].name);
-        if self.state == State::Open {
-            self.close();
-        }
-        self.load(channels);
-    }
-
-    /// Closes the stream, leaving nothing playing.
-    pub fn stop(&mut self) {
-        self.wanted = None;
-        self.stopped = true;
-        self.playing = false;
-        if self.state == State::Open {
-            self.close();
-        }
     }
 
     fn close(&mut self) {
@@ -125,16 +114,6 @@ impl Play {
     fn failed(&mut self, why: &str) {
         log!("  FAILED {why}");
         self.status = format!("Failed: {why}");
-    }
-
-    /// Takes what the player has said. True if there's something new to draw.
-    pub fn update(&mut self, window: &Window, channels: &[Channel]) -> bool {
-        let mut changed = false;
-        while let Some(said) = self.player.next() {
-            changed = true;
-            self.take(said, window, channels);
-        }
-        changed
     }
 
     fn take(&mut self, said: Said, window: &Window, channels: &[Channel]) {
@@ -195,7 +174,7 @@ impl Play {
                 let side = |name: &str| value[name].as_i64().unwrap_or(0) as i32;
                 let picture = (side("width"), side("height"));
                 if picture.0 > 0 && picture.1 > 0 {
-                    self.place(window, picture);
+                    place(window, &self.video, picture);
                     self.picture = Some(format!(
                         "{}x{} {} {} fps {}",
                         picture.0,
@@ -218,8 +197,50 @@ impl Play {
             _ => {}
         }
     }
+}
 
-    pub fn finish(mut self, window: &Window) {
+impl Playback for TvPlay {
+    /// Changes to a channel. While another is opening or closing, that finishes first.
+    fn start(&mut self, index: usize, channels: &[Channel]) {
+        self.asked = Instant::now();
+        self.playing = false;
+        self.status = "Opening...".into();
+        self.wanted = Some(index);
+        self.stopped = false;
+        log!("channel {}: {}", index + 1, channels[index].name);
+        if self.state == State::Open {
+            self.close();
+        }
+        self.load(channels);
+    }
+
+    fn stop(&mut self) {
+        self.wanted = None;
+        self.stopped = true;
+        self.playing = false;
+        if self.state == State::Open {
+            self.close();
+        }
+    }
+
+    fn update(&mut self, window: &Window, channels: &[Channel]) -> bool {
+        let mut changed = false;
+        while let Some(said) = self.player.next() {
+            changed = true;
+            self.take(said, window, channels);
+        }
+        changed
+    }
+
+    fn playing(&self) -> bool {
+        self.playing
+    }
+
+    fn status(&self) -> &str {
+        &self.status
+    }
+
+    fn finish(mut self: Box<Self>, window: &Window) {
         self.stop();
         window.close_video(self.video);
     }

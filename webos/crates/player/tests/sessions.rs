@@ -1,0 +1,171 @@
+//! Plays short real streams from a server on this computer into a stand-in for the TV's decoder.
+
+use player::{Closing, Decoder, Event, Fed, Format, Kind, News, Session};
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+use stream::ts::Codec;
+
+/// Serves a file, then holds the connection open as a live channel would.
+fn serve(name: &str) -> String {
+    let data = std::fs::read(format!("{}/../stream/tests/data/{name}.ts", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/live.ts", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for socket in listener.incoming() {
+            let mut socket = socket.unwrap();
+            let _ = socket.read(&mut [0; 1024]);
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp2t\r\n\r\n");
+            let _ = socket.write_all(&data);
+            let _ = socket.read(&mut [0; 1]);
+        }
+    });
+    address
+}
+
+#[derive(Debug, PartialEq, Clone)]
+enum Did {
+    Load(Format),
+    Play,
+    Feed(Kind, i64),
+    Unload,
+}
+
+struct Pretend {
+    did: Arc<Mutex<Vec<Did>>>,
+    events: Option<Sender<Event>>,
+    offers: usize,
+}
+
+impl Decoder for Pretend {
+    fn load(&mut self, format: &Format, events: Sender<Event>) -> Result<(), String> {
+        self.did.lock().unwrap().push(Did::Load(format.clone()));
+        events.send(Event::Loaded).unwrap();
+        self.events = Some(events);
+        Ok(())
+    }
+
+    fn play(&mut self) {
+        self.did.lock().unwrap().push(Did::Play);
+        self.events.as_ref().unwrap().send(Event::Playing).unwrap();
+    }
+
+    fn feed(&mut self, kind: Kind, time: i64, _: &[u8]) -> Fed {
+        // Full every third time, so everything has to be offered again.
+        self.offers += 1;
+        if self.offers % 3 == 0 {
+            return Fed::Full;
+        }
+        self.did.lock().unwrap().push(Did::Feed(kind, time));
+        Fed::Taken
+    }
+
+    fn position(&self) -> Option<i64> {
+        None
+    }
+
+    fn unload(&mut self) {
+        self.did.lock().unwrap().push(Did::Unload);
+    }
+}
+
+fn open(address: String, did: &Arc<Mutex<Vec<Did>>>, after: Option<Closing>) -> Session {
+    let did = did.clone();
+    Session::open(address, move || Ok(Box::new(Pretend { did, events: None, offers: 0 })), after)
+}
+
+fn wait(what: &str, mut done: impl FnMut() -> bool) {
+    let started = Instant::now();
+    while !done() {
+        assert!(started.elapsed() < Duration::from_secs(5), "waited too long for {what}");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+fn times(did: &[Did], kind: Kind) -> Vec<i64> {
+    did.iter()
+        .filter_map(|d| if let Did::Feed(k, t) = d { (*k == kind).then_some(t / 1_000_000) } else { None })
+        .collect()
+}
+
+#[test]
+fn a_stream_is_fed_in_order_from_its_first_picture() {
+    let did = Arc::new(Mutex::new(Vec::new()));
+    let session = open(serve("h264-720p-aac"), &did, None);
+    wait("the pictures", || times(&did.lock().unwrap(), Kind::Video).len() == 19);
+    let mut playing = false;
+    while let Some(told) = session.next() {
+        playing |= matches!(told.news, News::Playing);
+        assert!(!matches!(told.news, News::Failed(_)), "{told:?}");
+    }
+    assert!(playing);
+    session.close().wait();
+    let did = did.lock().unwrap();
+    let Did::Load(format) = &did[0] else { panic!("{:?}", did[0]) };
+    assert_eq!((format.video, format.audio.unwrap().0), (Codec::H264, Codec::Aac));
+    assert_eq!(did[1], Did::Play);
+    // Decoding order, so not in order of time; ffprobe gives the same.
+    assert_eq!(times(&did, Kind::Video)[..6], [0, 80, 40, 20, 60, 160]);
+    let sound = times(&did, Kind::Audio);
+    assert!(!sound.is_empty() && sound.is_sorted() && sound[0] >= 0, "{sound:?}");
+    assert_eq!(did.last(), Some(&Did::Unload));
+}
+
+#[test]
+fn the_old_channel_lets_go_of_the_decoder_before_the_new_one_takes_it() {
+    let did = Arc::new(Mutex::new(Vec::new()));
+    let first = open(serve("h264-720p-aac"), &did, None);
+    wait("the first channel", || did.lock().unwrap().len() > 5);
+    let second = open(serve("hevc-2160p-hdr10-eac3"), &did, Some(first.close()));
+    wait("the second channel", || did.lock().unwrap().iter().filter(|d| matches!(d, Did::Load(_))).count() == 2);
+    second.close().wait();
+    let did = did.lock().unwrap();
+    let order: Vec<_> = did.iter().filter(|d| matches!(d, Did::Load(_) | Did::Unload)).collect();
+    assert!(matches!(order[..], [Did::Load(_), Did::Unload, Did::Load(_), Did::Unload]), "{order:?}");
+}
+
+#[test]
+fn sound_that_cant_be_decoded_doesnt_stop_the_picture() {
+    let did = Arc::new(Mutex::new(Vec::new()));
+    let session = open(serve("h264-1080i-mp2"), &did, None);
+    wait("the pictures", || times(&did.lock().unwrap(), Kind::Video).len() > 5);
+    session.close().wait();
+    let did = did.lock().unwrap();
+    let Did::Load(format) = &did[0] else { panic!("{:?}", did[0]) };
+    assert!(format.audio.is_none() && format.picture.interlaced);
+    assert!(times(&did, Kind::Audio).is_empty());
+}
+
+#[test]
+fn quick_changes_never_touch_the_decoder() {
+    let did = Arc::new(Mutex::new(Vec::new()));
+    let address = serve("h264-720p-aac");
+    let mut closing = None;
+    for _ in 0..10 {
+        closing = Some(open("http://127.0.0.1:9/nothing.ts".into(), &did, closing).close());
+    }
+    let last = open(address, &did, closing);
+    wait("the last channel", || times(&did.lock().unwrap(), Kind::Video).len() > 5);
+    last.close().wait();
+    let loads = did.lock().unwrap().iter().filter(|d| matches!(d, Did::Load(_))).count();
+    assert_eq!(loads, 1);
+}
+
+#[test]
+fn a_dead_channel_says_why() {
+    let did = Arc::new(Mutex::new(Vec::new()));
+    let session = open("http://127.0.0.1:9/user/pass/1.ts".into(), &did, None);
+    let mut failed = None;
+    wait("the failure", || {
+        while let Some(told) = session.next() {
+            if let News::Failed(why) = told.news {
+                failed = Some(why);
+            }
+        }
+        failed.is_some()
+    });
+    assert_eq!(failed.unwrap(), "the server refused the connection");
+    assert!(did.lock().unwrap().is_empty());
+}

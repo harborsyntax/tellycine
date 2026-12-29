@@ -8,3 +8,5 @@ publish.workspace = true
 font8x8 = { version = "0.3", default-features = false }
 serde_json.workspace = true
 platform = { path = "../platform" }
+player = { path = "../player" }
+stream = { path = "../stream" }

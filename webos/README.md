@@ -17,6 +17,8 @@ tools/build.sh   # out/tellycine.ipk
 | --- | --- |
 | `crates/platform` | The window, OpenGL ES, the remote's keys and what the TV offers. The LG parts are only in builds for the TV. |
 | `crates/app` | The app. |
+| `crates/player` | Plays one channel: reads it on one thread and feeds the TV's decoder on another. |
+| `crates/stream` | HTTP, MPEG-TS, and reading what the video and sound are. `tests/data` holds short streams made with ffmpeg. |
 | `ipk` | `appinfo.json`, icons and splash screen (made from `branding/` by `tools/icons.js`). |
 | `tools` | Set-up, building, and installing test builds on a TV (`publish-test-build.sh`, then `deploy.sh` from a computer that reaches it). |
 

@@ -5,16 +5,18 @@ mod channels;
 mod draw;
 mod frames;
 mod log;
+mod own;
 mod play;
 mod tour;
 
 use channels::Channel;
 use draw::{Colour, Draw};
 use frames::Frames;
+use own::OwnPlay;
 use platform::device;
 use platform::keys::Key;
 use platform::window::{Event, Window, key_name};
-use play::Play;
+use play::{Playback, TvPlay};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 use tour::Tour;
@@ -81,19 +83,33 @@ fn run(started: Instant) -> Result<(), String> {
     let file = std::env::current_exe().map(|exe| exe.with_file_name("channels.txt")).unwrap_or_default();
     let (channels, own) = channels::load(&file);
     log!("{} channels, {}", channels.len(), if own { "from channels.txt" } else { "the public test streams" });
-    let mut play = Play::new(&window, ID).map_err(|e| log!("no video: {e}")).ok();
+    // The TV passes what the app was launched with as JSON.
+    let asked = |what: &str| std::env::args().skip(1).any(|a| a.contains(&format!("\"{what}\"")));
+    let mut own = !asked("lg");
+    let mut play = player(&window, own);
     let mut channel = 0;
     if let Some(play) = &mut play {
         play.start(channel, &channels);
     }
-    // The TV passes what the app was launched with as JSON.
-    let tour =
-        std::env::args().skip(1).any(|a| a.contains("\"tour\"")).then(|| Tour::new(channels.len(), Instant::now()));
-    let result = watch(&window, &mut draw, &channels, &mut channel, &mut play, tour);
+    let tour = asked("tour").then(|| Tour::new(channels.len(), Instant::now()));
+    let result = watch(&window, &mut draw, &channels, &mut channel, &mut play, &mut own, tour);
     if let Some(play) = play {
         play.finish(&window);
     }
     result
+}
+
+type Player = Option<Box<dyn Playback>>;
+
+/// Our own stream reader, or LG's player for everything.
+fn player(window: &Window, own: bool) -> Player {
+    log!("playing with {}", if own { "our own reader" } else { "LG's player" });
+    let play = if own {
+        OwnPlay::new(window, ID).map(|p| Box::new(p) as Box<dyn Playback>)
+    } else {
+        TvPlay::new(window, ID).map(|p| Box::new(p) as Box<dyn Playback>)
+    };
+    play.map_err(|e| log!("no video: {e}")).ok()
 }
 
 fn watch(
@@ -101,7 +117,8 @@ fn watch(
     draw: &mut Draw,
     channels: &[Channel],
     channel: &mut usize,
-    play: &mut Option<Play>,
+    play: &mut Player,
+    own: &mut bool,
     mut tour: Option<Tour>,
 ) -> Result<(), String> {
     let mut last_back: Option<Instant> = None;
@@ -118,7 +135,7 @@ fn watch(
             changed |= play.update(window, channels);
         }
         if let (Some(running), Some(play), false) = (&mut tour, &mut *play, away) {
-            match running.step(Instant::now(), play.playing, &play.status) {
+            match running.step(Instant::now(), play.playing(), play.status()) {
                 Some(Some(next)) => {
                     *channel = next;
                     changed = true;
@@ -136,8 +153,8 @@ fn watch(
         }
         if changed || test.is_some() {
             if panel {
-                let status = play.as_ref().map_or("No video", |p| &p.status);
-                paint(draw, *channel, &channels[*channel].name, status, &result);
+                let status = play.as_ref().map_or("No video", |p| p.status());
+                paint(draw, *channel, &channels[*channel].name, *own, status, &result);
             }
             if let Some(test) = &test {
                 let along = test.started.elapsed().as_secs_f32() / TEST.as_secs_f32();
@@ -165,7 +182,7 @@ fn watch(
                 changed = true;
             }
         }
-        let playing = play.as_ref().is_none_or(|p| p.playing);
+        let playing = play.as_ref().is_none_or(|p| p.playing());
         if playing && !reported {
             // Kept until the picture is up, so it doesn't slow the first channel down.
             device::report().iter().for_each(|line| log!("{line}"));
@@ -208,6 +225,17 @@ fn watch(
                             test = Some(Test { started: now, last: now, frames: Frames::default() });
                         }
                         Key::Green => panel = !panel,
+                        Key::Red => {
+                            if let Some(play) = play.take() {
+                                play.finish(window);
+                            }
+                            *own = !*own;
+                            *play = player(window, *own);
+                            if let Some(play) = play {
+                                play.start(*channel, channels);
+                            }
+                            tour = None;
+                        }
                         Key::Blue if play.is_some() => {
                             let new = Tour::new(count, Instant::now());
                             *channel = new.first();
@@ -254,10 +282,11 @@ fn watch(
     }
 }
 
-fn paint(draw: &mut Draw, channel: usize, name: &str, status: &str, result: &str) {
+fn paint(draw: &mut Draw, channel: usize, name: &str, own: bool, status: &str, result: &str) {
     draw.rect([80.0, 780.0, 1760.0, 240.0], PANEL);
     draw.text(120.0, 810.0, 5.0, TITLE, &format!("{} {name}", channel + 1));
-    let status: String = status.chars().take(68).collect();
+    let status = format!("{}: {status}", if own { "Ours" } else { "LG's" });
+    let status: String = status.chars().take(70).collect();
     draw.text(120.0, 870.0, 3.0, TEXT, &status);
     draw.text(120.0, 910.0, 3.0, TEXT, result);
     draw.text(
@@ -265,6 +294,6 @@ fn paint(draw: &mut Draw, channel: usize, name: &str, status: &str, result: &str
         970.0,
         2.0,
         FAINT,
-        "CH up/down: change channel   OK: drawing test   Green: hide this   Blue: play each   Back twice: close",
+        "CH up/down: channel   Red: ours or LG's player   Green: hide this   Blue: play each   OK: drawing test   Back twice: close",
     );
 }

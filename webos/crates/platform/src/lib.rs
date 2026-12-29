@@ -6,5 +6,6 @@ pub mod gl;
 pub mod keys;
 pub mod luna;
 mod sdl;
+pub mod starfish;
 pub mod tv_player;
 pub mod window;
