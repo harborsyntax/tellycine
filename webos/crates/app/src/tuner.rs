@@ -63,6 +63,19 @@ pub struct Tuner {
     pub summary: String,
 }
 
+/// Why a channel isn't working, for whoever's watching.
+fn explain(why: &str) -> String {
+    match why.strip_prefix("the server answered ") {
+        Some("404") => "The provider says this channel isn't available (404)".into(),
+        Some(status @ ("401" | "403")) => format!("The provider refused to play this channel ({status})"),
+        _ => {
+            let mut letters = why.chars();
+            let first = letters.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
+            first + letters.as_str()
+        }
+    }
+}
+
 /// Where a picture goes in the window. SD is stretched to 16:9, as its size doesn't say its shape.
 fn fit(picture: (i32, i32), window: (i32, i32)) -> [i32; 4] {
     let (w, h) = window;
@@ -267,11 +280,7 @@ impl Tuner {
             State::Opening => (now - self.asked > SLOW).then(|| "Connecting…".into()),
             State::Stalled if self.dropped => Some("Reconnecting…".into()),
             State::Stalled => Some("Waiting for the stream…".into()),
-            State::Failed(why) => {
-                let mut letters = why.chars();
-                let first = letters.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
-                Some(format!("{first}{}. Trying again…", letters.as_str()))
-            }
+            State::Failed(why) => Some(format!("{}. Trying again…", explain(why))),
         }
     }
 
@@ -329,6 +338,13 @@ mod tests {
     fn other_shapes_get_bars_inside_the_window() {
         assert_eq!(fit((1440, 1080), (1920, 1080)), [240, 0, 1440, 1080]);
         assert_eq!(fit((1920, 800), (1920, 1080)), [0, 140, 1920, 800]);
+    }
+
+    #[test]
+    fn failures_are_put_plainly() {
+        assert_eq!(explain("the server answered 404"), "The provider says this channel isn't available (404)");
+        assert_eq!(explain("the server answered 502"), "The server answered 502");
+        assert_eq!(explain("there's no picture"), "There's no picture");
     }
 
     #[test]

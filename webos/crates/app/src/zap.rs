@@ -6,9 +6,9 @@ use std::time::{Duration, Instant};
 use store::{Channel, Lineup};
 
 /// Presses closer together than this are someone passing channels by, so only the banner follows.
-const QUICK: Duration = Duration::from_millis(350);
-/// How long after the last of them the channel opens.
-const SETTLE: Duration = Duration::from_millis(250);
+const QUICK: Duration = Duration::from_millis(500);
+/// How long after the last of them the channel opens. Pressed quickly, they're 0.2 to 0.3 seconds apart.
+const SETTLE: Duration = Duration::from_millis(400);
 /// How long after the last number key a channel opens, unless its number can't be any longer.
 const TYPING: Duration = Duration::from_millis(1800);
 /// How long the banner stays: after a key, and after the picture appears if that's later.
@@ -451,12 +451,12 @@ mod tests {
         let mut t = Try::new();
         t.key(1000, Key::ChannelUp);
         assert_eq!(t.opened, ["a", "b"]);
-        t.key(1200, Key::ChannelUp);
-        t.key(1400, Key::Up);
+        t.key(1290, Key::ChannelUp);
+        t.key(1580, Key::Up);
         assert_eq!((t.name(), t.opened.len()), ("d", 2));
-        t.until(1600);
+        t.until(1970);
         assert_eq!(t.opened.len(), 2);
-        t.until(1650);
+        t.until(1980);
         assert_eq!(t.opened, ["a", "b", "d"]);
         // Down from the first is the last.
         for (i, ms) in [3000, 4000, 5000, 6000].into_iter().enumerate() {
