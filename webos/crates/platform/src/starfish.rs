@@ -19,7 +19,8 @@ pub enum Event<'a> {
     Shown(usize),
     /// How full its buffers are, many times a second.
     Buffer,
-    Dropped,
+    /// This many were thrown away to keep time.
+    Dropped(usize),
     Failed(String),
     Other {
         kind: i32,
@@ -80,7 +81,7 @@ unsafe extern "C" fn heard(kind: c_int, number: i64, text: *const c_char, listen
         0x16 => Event::Loaded,
         0x1A => Event::Playing,
         0x2C..=0x2E => Event::Buffer,
-        0x30 => Event::Dropped,
+        0x30 => Event::Dropped(number.max(0) as usize),
         0x31 => Event::Shown(number.max(0) as usize),
         _ => Event::Other { kind, number, text: &text },
     });

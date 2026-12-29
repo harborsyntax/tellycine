@@ -28,7 +28,7 @@ impl Tour {
     /// Every setting on every channel.
     pub fn of_trials(channels: usize, trials: usize, now: Instant) -> Tour {
         let order = (0..trials).flat_map(|trial| (0..channels).map(move |channel| (channel, trial))).collect();
-        Tour { order, play: Duration::from_millis(1500), ..Tour::new(channels, now) }
+        Tour { order, ..Tour::new(channels, now) }
     }
 
     pub fn first(&self) -> Stop {

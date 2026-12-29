@@ -19,32 +19,17 @@ struct TvDecoder {
 }
 
 /// Settings of LG's player to compare, for how soon the first picture appears. The first is what's
-/// used otherwise.
-pub const TRIALS: [&str; 7] = [
-    "as usual",
-    "no kind of transmission",
-    "transmission WEBRTC",
-    "low delay mode",
-    "not paused at decode time",
-    "small buffers",
-    "no sound",
-];
+/// used otherwise. Low delay mode, smaller buffers, not pausing at the decode time and leaving the
+/// sound out made no difference on webOS 5.6.2, and leaving out the kind of transmission failed.
+pub const TRIALS: [&str; 3] = ["as usual", "transmission WEBRTC", "WEBRTC with audio sync"];
 
 fn change(payload: &mut Value, trial: usize) {
     let option = &mut payload["args"][0]["option"];
-    match trial {
-        1 => {
-            option.as_object_mut().map(|o| o.remove("transmission"));
-        }
-        2 => option["transmission"]["contentsType"] = "WEBRTC".into(),
-        3 => option["lowDelayMode"] = true.into(),
-        4 => option["externalStreamingInfo"]["contents"]["esInfo"]["pauseAtDecodeTime"] = false.into(),
-        5 => {
-            let sizes = &mut option["externalStreamingInfo"]["bufferingCtrInfo"];
-            sizes["srcBufferLevelVideo"] = json!({ "minimum": 1, "maximum": 1024 * 1024 });
-            sizes["srcBufferLevelAudio"] = json!({ "minimum": 1, "maximum": 32 * 1024 });
-        }
-        _ => {}
+    if trial > 0 {
+        option["transmission"]["contentsType"] = "WEBRTC".into();
+    }
+    if trial == 2 {
+        option["externalStreamingInfo"]["audioSync"] = true.into();
     }
 }
 
@@ -151,11 +136,6 @@ fn hdr(format: &Format) -> Option<Value> {
 
 impl Decoder for TvDecoder {
     fn load(&mut self, format: &Format, events: Sender<Event>) -> Result<(), String> {
-        let mut format = format.clone();
-        if self.trial == 6 {
-            format.audio = None;
-        }
-        let format = &format;
         let mut payload = payload(format, &self.app, &self.window).ok_or("this kind of video can't be decoded yet")?;
         change(&mut payload, self.trial);
         self.starfish.load(&payload.to_string(), move |event| {
@@ -166,7 +146,7 @@ impl Decoder for TvDecoder {
                 starfish::Event::Shown(more) => Event::Shown(more),
                 starfish::Event::Buffer => return,
                 starfish::Event::Failed(why) => Event::Failed(why),
-                starfish::Event::Dropped => Event::Said("a picture was dropped".into()),
+                starfish::Event::Dropped(more) => Event::Dropped(more),
                 starfish::Event::Other { kind, number, text } => Event::Said(format!("news {kind}: {number} {text}")),
             });
         })?;
@@ -181,9 +161,6 @@ impl Decoder for TvDecoder {
     }
 
     fn feed(&mut self, kind: Kind, time: i64, data: &[u8]) -> Fed {
-        if kind == Kind::Audio && self.trial == 6 {
-            return Fed::Taken;
-        }
         let kind = if kind == Kind::Video { 1 } else { 2 };
         match self.starfish.feed(kind, time, data) {
             starfish::Fed::Taken => Fed::Taken,

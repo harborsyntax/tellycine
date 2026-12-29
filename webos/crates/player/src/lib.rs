@@ -50,6 +50,8 @@ pub enum Event {
     Playing,
     /// This many more pictures have reached the screen.
     Shown(usize),
+    /// This many were thrown away to keep time.
+    Dropped(usize),
     /// The time of the picture on screen, now and then.
     At(i64),
     Failed(String),
@@ -389,7 +391,7 @@ fn play(
         sort(packet, &mut video, &mut audio);
     }
     let asked = Instant::now();
-    let (mut loaded, mut fed, mut shown, mut at) = (false, false, 0, 0);
+    let (mut loaded, mut fed, mut shown, mut dropped, mut at) = (false, false, 0, 0, 0);
     let mut ended: Option<String> = None;
     let mut reported = Instant::now();
     loop {
@@ -410,6 +412,7 @@ fn play(
                     }
                     shown += more;
                 }
+                Event::Dropped(more) => dropped += more,
                 Event::At(time) => at = time,
                 Event::Failed(why) => return Err(why),
                 Event::Said(what) => tell.step(what),
@@ -429,7 +432,10 @@ fn play(
             reported = Instant::now();
             let ahead = (video.last - at) / 1_000_000;
             let held = waiting.bytes.load(Ordering::Relaxed) / 1024;
-            tell.step(format!("{shown} pictures shown, {ahead} ms read ahead, {held} KB waiting"));
+            let at = at / 1_000_000;
+            tell.step(format!(
+                "{shown} pictures shown, {dropped} dropped, at {at} ms, {ahead} ms read ahead, {held} KB waiting"
+            ));
         }
         if ended.is_some() {
             std::thread::sleep(Duration::from_millis(5));
