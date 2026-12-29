@@ -25,10 +25,13 @@ impl Tour {
         Tour { order, play: Duration::from_secs(6), at: 0, since: now, playing_since: None, results: Vec::new() }
     }
 
-    /// Every setting on every channel.
+    /// Every setting on the last two channels, which is enough: what's compared is the decoder, and it
+    /// takes as long whatever the channel.
     pub fn of_trials(channels: usize, trials: usize, now: Instant) -> Tour {
-        let order = (0..trials).flat_map(|trial| (0..channels).map(move |channel| (channel, trial))).collect();
-        Tour { order, ..Tour::new(channels, now) }
+        let order = (0..trials)
+            .flat_map(|trial| (channels.saturating_sub(2)..channels).map(move |channel| (channel, trial)))
+            .collect();
+        Tour { order, play: Duration::from_millis(2500), ..Tour::new(channels, now) }
     }
 
     pub fn first(&self) -> Stop {

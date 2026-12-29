@@ -391,7 +391,11 @@ fn play(
         sort(packet, &mut video, &mut audio);
     }
     let asked = Instant::now();
-    let (mut loaded, mut fed, mut shown, mut dropped, mut at) = (false, false, 0, 0, 0);
+    let (mut loaded, mut shown, mut dropped, mut at) = (false, 0, 0, 0);
+    let mut fed: Option<Instant> = None;
+    // How long after the first data the first picture's time came round. The decoder gives the time
+    // a few times a second, always a little late, so the earliest answer is the closest.
+    let mut moving = i64::MAX;
     let mut ended: Option<String> = None;
     let mut reported = Instant::now();
     loop {
@@ -413,7 +417,12 @@ fn play(
                     shown += more;
                 }
                 Event::Dropped(more) => dropped += more,
-                Event::At(time) => at = time,
+                Event::At(time) => {
+                    at = time;
+                    if let Some(fed) = fed {
+                        moving = moving.min(fed.elapsed().as_millis() as i64 - time / 1_000_000);
+                    }
+                }
                 Event::Failed(why) => return Err(why),
                 Event::Said(what) => tell.step(what),
             }
@@ -424,7 +433,8 @@ fn play(
         let mut busy = false;
         if loaded {
             busy = video.feed(Kind::Video, decoder, waiting, tell) | audio.feed(Kind::Audio, decoder, waiting, tell);
-            if busy && !std::mem::replace(&mut fed, true) {
+            if busy && fed.is_none() {
+                fed = Some(Instant::now());
                 tell.news(News::Fed);
             }
         }
@@ -434,7 +444,7 @@ fn play(
             let held = waiting.bytes.load(Ordering::Relaxed) / 1024;
             let at = at / 1_000_000;
             tell.step(format!(
-                "{shown} pictures shown, {dropped} dropped, at {at} ms, {ahead} ms read ahead, {held} KB waiting"
+                "{shown} pictures shown, {dropped} dropped, moving {moving} ms after the first data, at {at} ms, {ahead} ms read ahead, {held} KB waiting"
             ));
         }
         if ended.is_some() {

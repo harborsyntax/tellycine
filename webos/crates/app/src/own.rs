@@ -19,17 +19,35 @@ struct TvDecoder {
 }
 
 /// Settings of LG's player to compare, for how soon the first picture appears. The first is what's
-/// used otherwise. Low delay mode, smaller buffers, not pausing at the decode time and leaving the
-/// sound out made no difference on webOS 5.6.2, and leaving out the kind of transmission failed.
-pub const TRIALS: [&str; 3] = ["as usual", "transmission WEBRTC", "WEBRTC with audio sync"];
+/// used otherwise. On webOS 5.6.2, low delay mode, smaller buffers, not pausing at the decode time
+/// and leaving the sound out made no difference, and leaving out the kind of transmission failed.
+/// The kind "WEBRTC" shows a picture 0.4 seconds sooner, but plays as fast as it's fed.
+pub const TRIALS: [&str; 7] = [
+    "as usual",
+    "show the preroll picture",
+    "render queue of 1",
+    "time from the system clock",
+    "forced preroll",
+    "live timestamps",
+    "all but live timestamps",
+];
 
 fn change(payload: &mut Value, trial: usize) {
     let option = &mut payload["args"][0]["option"];
-    if trial > 0 {
-        option["transmission"]["contentsType"] = "WEBRTC".into();
+    if matches!(trial, 1 | 6) {
+        option["avSink"] = json!({ "videoSink": { "type": "main_video", "showPrerollFrame": true } });
     }
-    if trial == 2 {
-        option["externalStreamingInfo"]["audioSync"] = true.into();
+    if matches!(trial, 2 | 6) {
+        option["externalStreamingInfo"]["contents"]["esInfo"]["videoRenderQueueThreshold"] = 1.into();
+    }
+    if matches!(trial, 3 | 6) {
+        option["useCurrentTimeWithSystemClock"] = true.into();
+    }
+    if matches!(trial, 4 | 6) {
+        option["forcedPrerollOnPause"] = true.into();
+    }
+    if trial == 5 {
+        option["timeStampMode"] = 1.into();
     }
 }
 
