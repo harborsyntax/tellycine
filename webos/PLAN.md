@@ -94,7 +94,7 @@ No pictures were dropped. B took 1.0 to 1.6 seconds to say it was playing, on an
 - **The provider sends 10 to 45 seconds of video at once**, so playback starts that far behind live. We can choose where in it to start. The app holds at most 24 MB of it.
 - **The decoder's half second is LG's.** Its low-latency setting (`contentsType` `WEBRTC`) shows a picture in 0.2 seconds, but plays as fast as it's fed. Pacing it ourselves would save about 0.3 seconds and risk uneven motion, so it's left as a later experiment.
 - **Settings that made no difference:** `lowDelayMode`, smaller buffers, `pauseAtDecodeTime` off, no sound, `showPrerollFrame`, `videoRenderQueueThreshold`, `useCurrentTimeWithSystemClock`, `forcedPrerollOnPause` and `timeStampMode`.
-- **Not tested on the TV:** interlaced channels, as there were none to try. **Not supported yet:** MPEG Layer II sound, which plays silently, and HLS. B stays in the test app until HLS is settled.
+- **Not tested on the TV:** interlaced channels, as there were none to try. **Not supported yet:** MPEG Layer II sound, which plays silently, and HLS, which goes to LG's player (B) by itself.
 - **Closing the app makes the TV fall back to its last input.** A device there can wake and take the screen again, a few seconds after the app is reopened. The app waits in the background and carries on when it's back in front.
 
 ## First version
@@ -110,7 +110,7 @@ The remote works as in the [Android TV app](../docs/Android-TV.md), plus LG's Gu
 ```
 webos/
   crates/
-    core/              M3U, Xtream and XMLTV readers, guide matching
+    playlists/         M3U, Xtream and XMLTV readers, guide matching
     store/             SQLite database, refreshes
     stream/            HTTP, MPEG-TS, HLS, buffering
     player/            channel changes, reconnects, timings
@@ -146,7 +146,7 @@ Builds are made in the cloud and installed from a PC on the same network as the 
 2. `tools/publish-test-build.sh` puts it on the `webos-builds` branch, which only ever holds the latest one.
 3. `tools/deploy.sh`, run on the PC, downloads it, checks it, installs it over SSH, opens it and shows its log.
 
-Test channel addresses go in `channels.txt` beside `deploy.sh` on the PC, one `name = address` a line. Git ignores it, as addresses contain logins, and the app keeps them out of its log. Without the file it plays two public test streams.
+Playlists, or single test channels, go in a file beside `deploy.sh`: see the [README](README.md#playlists).
 
 ## Effects on the Android app
 

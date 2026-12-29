@@ -77,24 +77,35 @@ fn test_channels(text: &str) -> Fetched {
 }
 
 impl Library {
-    /// Opens the database, with the playlists in the files beside the program.
-    pub fn open() -> Result<Library, String> {
+    /// Opens the database, with the playlists in the files beside the program. With `public`, there are
+    /// just the public test streams, and nothing's kept.
+    pub fn open(public: bool) -> Result<Library, String> {
+        if public {
+            return Library::with(Store::in_memory(), PathBuf::from(":memory:"), Path::new(""));
+        }
         let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned())).unwrap_or_default();
         let file = folder(&beside).join("tellycine.db");
         let kept = file.parent() != Some(&beside);
         log!("playlists are kept {}", if kept { "through updates" } else { "until the next update" });
-        let store = Store::open(&file).map_err(|e| format!("the playlists couldn't be opened: {e}"))?;
+        Library::with(Store::open(&file), file, &beside)
+    }
+
+    fn with(store: store::Result<Store>, file: PathBuf, beside: &Path) -> Result<Library, String> {
+        let store = store.map_err(|e| format!("the playlists couldn't be opened: {e}"))?;
         let (saver, saving) = channel::<Setting>();
         let other = file.clone();
         let saver = (saver, std::thread::spawn(move || save(&other, &saving)));
         let mut library =
             Library { store, file, updates: channel(), tried: None, busy: Arc::default(), saver: Some(saver) };
-        library.read_files(&beside).map_err(|e| format!("the playlists couldn't be saved: {e}"))?;
+        library.read_files(beside).map_err(|e| format!("the playlists couldn't be saved: {e}"))?;
         Ok(library)
     }
 
     fn read_files(&mut self, beside: &Path) -> store::Result<()> {
-        let text = std::fs::read_to_string(beside.join("playlists.txt")).unwrap_or_default();
+        // Nowhere for the public streams, so not in whatever folder this happens to be.
+        let read =
+            |name: &str| if beside.is_absolute() { std::fs::read_to_string(beside.join(name)).ok() } else { None };
+        let text = read("playlists.txt").unwrap_or_default();
         let (named, wrong) = file::read(&text);
         for line in wrong {
             log!("playlists.txt: line {line} isn't a playlist");
@@ -106,8 +117,8 @@ impl Library {
         if known.iter().any(|p| p.address != TEST) {
             return Ok(());
         }
-        let own = std::fs::read_to_string(beside.join("channels.txt")).map(|text| test_channels(&text));
-        let channels = own.ok().filter(|own| !own.channels.is_empty()).unwrap_or_else(|| test_channels(PUBLIC));
+        let own = read("channels.txt").map(|text| test_channels(&text));
+        let channels = own.filter(|own| !own.channels.is_empty()).unwrap_or_else(|| test_channels(PUBLIC));
         self.store.set_playlists(&[Named { name: "Test channels".into(), address: TEST.into(), login: None }])?;
         for playlist in self.store.playlists()? {
             self.store.refreshed(playlist.id, &channels, now())?;
@@ -216,6 +227,11 @@ mod tests {
         assert_eq!(found.channels.len(), 1);
         assert_eq!(found.channels[0].name, "One HD");
         assert_eq!(found.channels[0].source.address, "http://tv.example/live/a/b/1.ts?x=1");
-        assert_eq!(test_channels(PUBLIC).channels.len(), 2);
+    }
+
+    #[test]
+    fn the_public_streams_are_kept_apart() {
+        let library = Library::open(true).unwrap();
+        assert_eq!(library.store.lineup().unwrap().channels.len(), 2);
     }
 }

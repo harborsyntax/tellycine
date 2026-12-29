@@ -70,15 +70,15 @@ fn describe(window: &Window) {
 }
 
 fn run(started: Instant) -> Result<(), String> {
-    let mut library = Library::open()?;
+    // The TV passes what the app was launched with as JSON.
+    let asked = |what: &str| std::env::args().skip(1).any(|a| a.contains(&format!("\"{what}\"")));
+    let mut library = Library::open(asked("public"))?;
     let lineup = library.store.lineup().map_err(|e| format!("the channels couldn't be read: {e}"))?;
     log!("{} channels in {} playlists", lineup.channels.len(), lineup.playlists.len());
     let window = Window::open("Tellycine", SIZE.0, SIZE.1)?;
     log!("window open");
     let tuner = Tuner::new(&window, ID);
     let canvas = Canvas::new(&window.gl, Fonts::load()?)?;
-    // The TV passes what the app was launched with as JSON.
-    let asked = |what: &str| std::env::args().skip(1).any(|a| a.contains(&format!("\"{what}\"")));
     let mut app = App {
         window,
         canvas,
@@ -87,7 +87,7 @@ fn run(started: Instant) -> Result<(), String> {
         away: false,
         refreshed: None,
         trouble: None,
-        tour: asked("tour").then(|| Tour::new(started)),
+        tour: (asked("tour") || asked("public")).then(|| Tour::new(started)),
         pressed: None,
     };
     app.zap.set_lineup(lineup);
@@ -284,6 +284,10 @@ impl App {
                         return Ok(());
                     }
                     Event::KeyDown { key, scancode, repeat } => {
+                        // The TV says so by itself when the pointer goes.
+                        if matches!(key, Key::PointerShown | Key::PointerHidden) {
+                            continue;
+                        }
                         let now = Instant::now();
                         // The remote is someone's now.
                         self.tour = None;

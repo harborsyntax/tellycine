@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Installs a test build on a rooted TV, opens it and shows its log. Runs on any computer that reaches
-# the TV, including Windows with Git Bash: deploy.sh <TV's address> <commit> <sha256> [tour]
-# With "tour", the app plays every channel in turn by itself and times them.
+# the TV, including Windows with Git Bash: deploy.sh <TV's address> <commit> <sha256> [tour|public]
+# With "tour", the app changes channel by itself in different ways and times them. "public" does that
+# with public test streams, leaving your playlists alone.
 # tools/publish-test-build.sh prints the commit and checksum. If there's a playlists.txt beside it, that
 # goes to the TV too, one playlist a line: "name = M3U link" or "name = server username password".
 # Without one, channels.txt can list single channels: "name = address". Keep both out of git, as they

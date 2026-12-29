@@ -277,7 +277,12 @@ impl Tuner {
 
     /// A few words on the picture and sound.
     pub fn badges(&self) -> Vec<String> {
-        self.format.as_ref().map(badges).unwrap_or_default()
+        let mut badges = self.format.as_ref().map(badges).unwrap_or_default();
+        // LG's player doesn't say what the sound is.
+        if !self.hls && self.format.as_ref().is_some_and(|f| f.audio.is_none()) {
+            badges.push("No sound".into());
+        }
+        badges
     }
 }
 
