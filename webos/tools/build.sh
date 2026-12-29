@@ -3,10 +3,21 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-sdk=${WEBOS_SDK:-$HOME/webos-sdk}
+export WEBOS_SDK=${WEBOS_SDK:-$HOME/webos-sdk}
 target=armv7-unknown-linux-gnueabi
-export WEBOS_SYSROOT=$sdk/arm-webos-linux-gnueabi/sysroot
-export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=$sdk/bin/arm-webos-linux-gnueabi-gcc
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABI_LINKER=$WEBOS_SDK/bin/arm-webos-linux-gnueabi-gcc
 
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+if ! grep -q "\"version\": \"$version\"" ipk/appinfo.json; then
+    echo "ipk/appinfo.json doesn't have Cargo.toml's version, $version" >&2
+    exit 1
+fi
 cargo build --release --locked --target "$target" -p tellycine
-python3 tools/package.py "target/$target/release/tellycine" out/tellycine.ipk
+
+# The TV refuses packages that aren't quite as LG's own tools make them, so leave it to ares-package.
+rm -rf out
+mkdir -p out/app
+cp ipk/* "target/$target/release/tellycine" out/app/
+"$WEBOS_SDK/ares/ares-package" out/app -o out > /dev/null
+mv out/*.ipk out/tellycine.ipk
+ls -l out/tellycine.ipk
