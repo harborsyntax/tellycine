@@ -44,6 +44,13 @@ impl Closer {
         }
     }
 
+    /// Drops the connection as if the server had, for testing what happens then.
+    pub fn cut(&self) {
+        if let Some(socket) = &self.0.lock().unwrap_or_else(|e| e.into_inner()).1 {
+            let _ = socket.shutdown(Shutdown::Both);
+        }
+    }
+
     pub fn is_closed(&self) -> bool {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).0
     }

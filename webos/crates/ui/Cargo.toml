@@ -1,0 +1,11 @@
+[package]
+name = "ui"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+ab_glyph = "0.2"
+memmap2 = "0.9"
+platform = { path = "../platform" }
+unicode-normalization = "0.1"

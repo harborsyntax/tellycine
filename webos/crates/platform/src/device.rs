@@ -1,26 +1,7 @@
 //! What the TV is and what it lets the app use, for the log. No serial numbers or addresses.
 
-use std::ffi::{CStr, CString};
+use std::ffi::CStr;
 use std::fs;
-
-/// The functions of LG's player the app will need. `Feed` returns a C++ string, so its name
-/// differs between the C++ libraries of older and newer TVs: either will do.
-const PLAYER: &str = "libplayerAPIs.so.1";
-const PLAYER_FUNCTIONS: [(&str, &[&str]); 8] = [
-    ("create", &["_ZN17StarfishMediaAPIsC1EPKc"]),
-    ("load", &["_ZN17StarfishMediaAPIs4LoadEPKcPFvixS1_PvES2_"]),
-    ("feed", &["_ZN17StarfishMediaAPIs4FeedB5cxx11EPKc", "_ZN17StarfishMediaAPIs4FeedEPKc"]),
-    ("play", &["_ZN17StarfishMediaAPIs4PlayEv"]),
-    ("flush", &["_ZN17StarfishMediaAPIs5flushEv"]),
-    ("set time to decode", &["_ZN17StarfishMediaAPIs15setTimeToDecodeEPKc"]),
-    (
-        "change sound format",
-        &["_ZN17StarfishMediaAPIs16changeAudioCodecERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_"],
-    ),
-    ("unload", &["_ZN17StarfishMediaAPIs6UnloadEv"]),
-];
-const LIBRARIES: [&str; 5] =
-    ["libNDL_directmedia.so.1", "libluna-service2.so.3", "libhelpers.so.2", "libasound.so.2", "libpulse-simple.so.0"];
 
 fn text(bytes: &[libc::c_char]) -> String {
     // SAFETY: uname ends each of its fields with a zero.
@@ -46,28 +27,23 @@ pub fn memory_used() -> Option<u64> {
     line.split_whitespace().nth(1)?.parse::<u64>().ok().map(|kb| kb / 1024)
 }
 
-fn library(name: &str, functions: &[(&str, &[&str])]) -> String {
-    let file = CString::new(name).unwrap();
-    // SAFETY: the name is a C string; the library is one of LG's own, and stays loaded.
-    let handle = unsafe { libc::dlopen(file.as_ptr(), libc::RTLD_LAZY) };
-    if handle.is_null() {
-        return format!("{name}: not available");
+/// Has the thread it's called on give way to everything else, so its work can't disturb the picture.
+pub fn give_way() {
+    // SAFETY: only affects this thread, by its number.
+    unsafe {
+        let thread = libc::syscall(libc::SYS_gettid) as libc::id_t;
+        libc::setpriority(libc::PRIO_PROCESS as _, thread, 15);
     }
-    let missing: Vec<_> = functions
-        .iter()
-        .filter(|(_, symbols)| {
-            !symbols.iter().any(|s| {
-                let symbol = CString::new(*s).unwrap();
-                // SAFETY: the library is loaded and the name is a C string.
-                !unsafe { libc::dlsym(handle, symbol.as_ptr()) }.is_null()
-            })
-        })
-        .map(|(what, _)| *what)
-        .collect();
-    match (functions.is_empty(), missing.is_empty()) {
-        (true, _) => format!("{name}: loads"),
-        (_, true) => format!("{name}: loads, with every function needed"),
-        _ => format!("{name}: loads, without {}", missing.join(", ")),
+}
+
+/// The time of day where the TV is: hours and minutes.
+pub fn clock() -> (i32, i32) {
+    // SAFETY: both fill in what they're given, and an all-zero `tm` is valid.
+    unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut local: libc::tm = std::mem::zeroed();
+        libc::localtime_r(&now, &mut local);
+        (local.tm_hour, local.tm_min)
     }
 }
 
@@ -100,8 +76,8 @@ pub fn report() -> Vec<String> {
     }
     // SAFETY: always succeeds.
     lines.push(format!("user: {}", unsafe { libc::getuid() }));
-    lines.push(library(PLAYER, &PLAYER_FUNCTIONS));
-    lines.extend(LIBRARIES.iter().map(|name| library(name, &[])));
+    let (hours, minutes) = clock();
+    lines.push(format!("time: {hours}:{minutes:02}"));
     lines
 }
 

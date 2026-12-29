@@ -4,14 +4,13 @@
 use crate::luna::{Luna, Subscription};
 use serde_json::{Value, json};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Instant;
+use std::time::Duration;
 
 const SERVICE: &str = "luna://com.webos.media";
 
-/// What the player says, and when it said it.
+/// What the player says.
 #[derive(Debug)]
 pub struct Said {
-    pub at: Instant,
     /// The call it answers, or "event".
     pub to: &'static str,
     pub what: Value,
@@ -36,7 +35,7 @@ impl TvPlayer {
         let sender = self.sender.clone();
         move |text| {
             let what = serde_json::from_str(&text).unwrap_or(Value::String(text));
-            let _ = sender.send(Said { at: Instant::now(), to, what });
+            let _ = sender.send(Said { to, what });
         }
     }
 
@@ -74,7 +73,8 @@ impl TvPlayer {
         self.media.as_ref().map(|(media, _)| media.as_str())
     }
 
-    pub fn next(&self) -> Option<Said> {
-        self.receiver.try_recv().ok()
+    /// The next thing it says, waiting up to `wait` for it.
+    pub fn next(&self, wait: Duration) -> Option<Said> {
+        self.receiver.recv_timeout(wait).ok()
     }
 }

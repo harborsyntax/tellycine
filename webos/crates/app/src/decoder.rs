@@ -1,15 +1,25 @@
-//! Playing with our own stream reader and LG's Starfish decoder.
+//! LG's Starfish decoder, for our own stream reader.
 
-use crate::channels::{Channel, hide};
-use crate::log;
-use crate::play::{Playback, place};
+// On a PC only the tests use most of this.
+#![cfg_attr(not(target_arch = "arm"), allow(dead_code))]
+
 use platform::starfish::{self, Starfish};
-use platform::window::{VideoWindow, Window};
-use player::{Closing, Decoder, Event, Fed, Format, Kind, News, Session};
+use player::{Decoder, Event, Fed, Format, Kind};
 use serde_json::{Value, json};
 use std::sync::mpsc::Sender;
-use std::time::Instant;
 use stream::ts::Codec;
+
+/// The TV's decoder, to show its picture in a video window.
+#[cfg(target_arch = "arm")]
+pub fn open(app: String, window: String) -> Result<Box<dyn Decoder>, String> {
+    Ok(Box::new(TvDecoder { starfish: Starfish::new()?, app, window }))
+}
+
+/// Something that keeps time as the TV's would, so the rest can be tried on a PC.
+#[cfg(not(target_arch = "arm"))]
+pub fn open(_app: String, _window: String) -> Result<Box<dyn Decoder>, String> {
+    Ok(Box::new(pretend::Pretend::default()))
+}
 
 struct TvDecoder {
     starfish: Starfish,
@@ -160,121 +170,57 @@ impl Decoder for TvDecoder {
     }
 }
 
-pub struct OwnPlay {
-    app: String,
-    video: VideoWindow,
-    session: Option<Session>,
-    closing: Option<Closing>,
-    current: usize,
-    asked: Instant,
-    playing: bool,
-    status: String,
-    picture: String,
-    /// How long after asking the decoder was first given anything, in milliseconds.
-    fed: u128,
-    said: usize,
-}
+#[cfg(not(target_arch = "arm"))]
+mod pretend {
+    use super::{Decoder, Event, Fed, Format, Kind, Sender};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+    use std::time::{Duration, Instant};
 
-impl OwnPlay {
-    pub fn new(window: &Window, app: &str) -> Result<OwnPlay, String> {
-        let video = window.open_video()?;
-        place(window, &video, (1920, 1080));
-        Ok(OwnPlay {
-            app: app.into(),
-            video,
-            session: None,
-            closing: None,
-            current: 0,
-            asked: Instant::now(),
-            playing: false,
-            status: String::new(),
-            picture: String::new(),
-            fed: 0,
-            said: 0,
-        })
-    }
-}
-
-impl Playback for OwnPlay {
-    fn start(&mut self, index: usize, channels: &[Channel]) {
-        self.asked = Instant::now();
-        self.stop();
-        self.current = index;
-        self.status = "Opening...".into();
-        self.said = 0;
-        log!("channel {}: {}", index + 1, channels[index].name);
-        let (app, window) = (self.app.clone(), self.video.id());
-        let decoder = move || -> Result<Box<dyn Decoder>, String> {
-            Ok(Box::new(TvDecoder { starfish: Starfish::new()?, app, window }))
-        };
-        self.session = Some(Session::open(channels[index].address.clone(), decoder, self.closing.take()));
+    #[derive(Default)]
+    pub struct Pretend {
+        events: Option<Sender<Event>>,
+        /// The time it's showing, and the last it was given.
+        at: Arc<AtomicI64>,
+        fed: Arc<AtomicI64>,
+        done: Arc<AtomicBool>,
     }
 
-    fn stop(&mut self) {
-        self.playing = false;
-        if let Some(session) = self.session.take() {
-            self.closing = Some(session.close());
+    impl Decoder for Pretend {
+        fn load(&mut self, _: &Format, events: Sender<Event>) -> Result<(), String> {
+            events.send(Event::Loaded).map_err(|e| e.to_string())?;
+            self.events = Some(events);
+            Ok(())
         }
-    }
 
-    fn update(&mut self, window: &Window, channels: &[Channel]) -> bool {
-        let mut changed = false;
-        while let Some(told) = self.session.as_ref().and_then(Session::next) {
-            changed = true;
-            let after = told.at.saturating_duration_since(self.asked).as_millis();
-            match told.news {
-                News::Step(step) => {
-                    // A stream that goes wrong can say so many times a second.
-                    self.said += 1;
-                    if self.said <= 200 {
-                        let step: String = hide(&step, &channels[self.current]).chars().take(700).collect();
-                        log!("  {after} ms {step}");
+        fn play(&mut self) {
+            let Some(events) = self.events.clone() else { return };
+            let (at, fed, done) = (self.at.clone(), self.fed.clone(), self.done.clone());
+            std::thread::spawn(move || {
+                let mut last = Instant::now();
+                while !done.load(Ordering::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(100));
+                    let passed = std::mem::replace(&mut last, Instant::now()).elapsed().as_nanos() as i64;
+                    let (now, end) = (at.load(Ordering::Relaxed), fed.load(Ordering::Relaxed));
+                    if end > now {
+                        at.store((now + passed).min(end), Ordering::Relaxed);
+                        let _ = events.send(Event::At(at.load(Ordering::Relaxed)));
                     }
                 }
-                News::Format(format) => {
-                    log!("  {after} ms format: {format:?}");
-                    let p = &format.picture;
-                    let scan = if p.interlaced { "interlaced" } else { "progressive" };
-                    let rate = p.rate.map_or(0.0, |(n, d)| f64::from(n) / f64::from(d));
-                    self.picture = format!("{}x{} {scan} {rate} fps {:?}", p.width, p.height, format.video);
-                    place(window, &self.video, (p.width as i32, p.height as i32));
-                }
-                News::Fed => {
-                    log!("  {after} ms first data fed");
-                    self.fed = after;
-                }
-                News::Playing => log!("  {after} ms playing"),
-                News::Shown => {
-                    log!("  {after} ms first picture shown");
-                    self.playing = true;
-                    let decoding = after.saturating_sub(self.fed);
-                    self.status = format!("Picture after {after} ms ({decoding} decoding), {}", self.picture);
-                }
-                News::Failed(why) => {
-                    let why = hide(&why, &channels[self.current]);
-                    log!("  {after} ms FAILED {why}");
-                    self.status = format!("Failed: {why}");
-                    self.playing = false;
-                }
+            });
+        }
+
+        fn feed(&mut self, _: Kind, time: i64, _: &[u8]) -> Fed {
+            if time > self.at.load(Ordering::Relaxed) + 1_000_000_000 {
+                return Fed::Full;
             }
+            self.fed.fetch_max(time, Ordering::Relaxed);
+            Fed::Taken
         }
-        changed
-    }
 
-    fn playing(&self) -> bool {
-        self.playing
-    }
-
-    fn status(&self) -> &str {
-        &self.status
-    }
-
-    fn finish(mut self: Box<Self>, window: &Window) {
-        self.stop();
-        if let Some(closing) = self.closing.take() {
-            closing.wait();
+        fn unload(&mut self) {
+            self.done.store(true, Ordering::Relaxed);
         }
-        window.close_video(self.video);
     }
 }
 

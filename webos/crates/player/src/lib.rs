@@ -21,7 +21,11 @@ const LOAD: Duration = Duration::from_secs(5);
 const PICTURES_WITHOUT_SOUND: usize = 25;
 /// How long past the last picture's time to call it stopped.
 const STALLED: Duration = Duration::from_millis(400);
+/// How soon to log how it's going, and at most how long until the next time: each is twice the last.
 const REPORT: Duration = Duration::from_secs(10);
+const REPORT_MOST: Duration = Duration::from_secs(1200);
+/// What it fails with for HLS, which has to be played another way.
+pub const HLS: &str = "HLS streams can't be read yet";
 
 /// What a stream is, for setting up a decoder.
 #[derive(Clone, Debug, PartialEq)]
@@ -121,12 +125,18 @@ impl Session {
         decoder: impl FnOnce() -> Result<Box<dyn Decoder>, String> + Send + 'static,
         after: Option<Closing>,
     ) -> Session {
+        Session::start(move |closer, tell| run(source, decoder, after, closer, tell))
+    }
+
+    /// Plays some other way, on a thread of its own: `play` says the same things through `Tell`, and
+    /// returns once it's told to close.
+    pub fn start(play: impl FnOnce(&Closer, &Tell) -> Result<(), String> + Send + 'static) -> Session {
         let (sender, news) = channel();
         let closer = Closer::default();
         let tell = Tell(sender);
         let session = closer.clone();
         let thread = std::thread::spawn(move || {
-            if let Err(why) = run(source, decoder, after, &session, &tell)
+            if let Err(why) = play(&session, &tell)
                 && !session.is_closed()
             {
                 tell.news(News::Failed(why));
@@ -138,6 +148,11 @@ impl Session {
 
     pub fn next(&self) -> Option<Told> {
         self.news.try_recv().ok()
+    }
+
+    /// Drops the connection as if the provider had, for testing what happens then.
+    pub fn cut(&self) {
+        self.closer.cut();
     }
 
     /// Hangs up at once. The decoder follows on the session's own thread.
@@ -153,11 +168,12 @@ impl Drop for Session {
     }
 }
 
+/// Where a session says what's happened.
 #[derive(Clone)]
-struct Tell(Sender<Told>);
+pub struct Tell(Sender<Told>);
 
 impl Tell {
-    fn news(&self, news: News) {
+    pub fn news(&self, news: News) {
         self.at(Instant::now(), news);
     }
 
@@ -165,7 +181,7 @@ impl Tell {
         let _ = self.0.send(Told { at, news });
     }
 
-    fn step(&self, step: impl Into<String>) {
+    pub fn step(&self, step: impl Into<String>) {
         self.news(News::Step(step.into()));
     }
 }
@@ -366,7 +382,7 @@ fn play(
     let (mut said, mut stalled) = (Instant::now(), None);
     let (mut fed, mut started) = (false, false);
     let mut ended: Option<String> = None;
-    let mut reported = Instant::now();
+    let (mut reported, mut again) = (Instant::now(), REPORT);
     loop {
         if closer.is_closed() {
             return Ok(());
@@ -413,8 +429,8 @@ fn play(
             stalled = Some(video.last);
             tell.news(News::Stalled);
         }
-        if reported.elapsed() > REPORT {
-            reported = Instant::now();
+        if reported.elapsed() > again {
+            (reported, again) = (Instant::now(), (again * 2).min(REPORT_MOST));
             let ahead = (video.last - at) / 1_000_000;
             let held = waiting.bytes.load(Ordering::Relaxed) / 1024;
             let at = at / 1_000_000;

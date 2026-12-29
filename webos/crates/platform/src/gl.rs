@@ -69,6 +69,7 @@ functions! {
     tex_parameter_i = "glTexParameteri"(c_uint, c_uint, c_int);
     pixel_store_i = "glPixelStorei"(c_uint, c_int);
     tex_image_2d = "glTexImage2D"(c_uint, c_int, c_int, c_int, c_int, c_int, c_uint, c_uint, *const c_void);
+    tex_sub_image_2d = "glTexSubImage2D"(c_uint, c_int, c_int, c_int, c_int, c_int, c_uint, c_uint, *const c_void);
     enable_vertex_attrib_array = "glEnableVertexAttribArray"(c_uint);
     vertex_attrib_pointer = "glVertexAttribPointer"(c_uint, c_int, c_uint, u8, c_int, *const c_void);
     draw_arrays = "glDrawArrays"(c_uint, c_int, c_int);

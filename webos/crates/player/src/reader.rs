@@ -1,7 +1,7 @@
 //! Reads a live stream and keeps it going: when the server hangs up it connects again and carries on
 //! from the picture it had reached, so what's waiting to be shown can hide the gap.
 
-use crate::{News, Tell};
+use crate::{HLS, News, Tell};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,6 +26,9 @@ const AHEAD: i64 = 60 * SECOND;
 const JUMP: i64 = 10 * SECOND;
 /// About one picture, to leave between the last before a jump and the first after.
 const PICTURE: i64 = SECOND / 25;
+/// How long to look for it. What a server sends again comes at once, so if that isn't enough it isn't
+/// coming: some start a short film again instead, for a channel that's off the air.
+const LOOKING: Duration = Duration::from_secs(3);
 /// How far past the picture it was at to look for it before starting from the next complete one.
 const MISSED: i64 = 2 * SECOND;
 
@@ -55,6 +58,8 @@ struct Progress {
     tracks: Vec<Track>,
     clock: Clock,
     dropped: Option<Instant>,
+    /// The last connection brought data and nothing new, so there's no use looking in the next.
+    fruitless: bool,
 }
 
 impl Reader {
@@ -111,9 +116,11 @@ impl Reader {
             }
         }
         progress.demuxer = progress.demuxer.resumed();
-        let mut join = again.then(|| Join::new(progress));
+        let mut join = again.then(|| Join::new(progress, Instant::now() + LOOKING));
         let mut buffer = vec![0; 64 * 1024];
         let mut first = true;
+        // If this connection ends without getting anywhere.
+        let fruitless = std::mem::replace(&mut progress.fruitless, false);
         loop {
             let got = match stream.read(&mut buffer) {
                 Ok(0) => return End::Dropped("the stream ended".into()),
@@ -124,7 +131,7 @@ impl Reader {
                 let kind = if stream.kind.is_empty() { "no type" } else { &stream.kind };
                 self.tell.step(format!("first data, {kind}"));
                 if buffer[..got].starts_with(b"#EXTM3U") {
-                    return End::Dropped("HLS streams can't be read yet".into());
+                    return End::Dropped(HLS.into());
                 }
             }
             for item in progress.demuxer.feed(&buffer[..got]) {
@@ -137,7 +144,9 @@ impl Reader {
                     }
                     Item::Packet(mut packet) => {
                         if let Some(joining) = &mut join {
-                            if !joining.take(&packet, &mut progress.clock) {
+                            let look = !fruitless && Instant::now() < joining.until;
+                            if !joining.take(&packet, &mut progress.clock, look) {
+                                progress.fruitless = progress.dropped.is_some();
                                 continue;
                             }
                             if joining.tracks.is_empty() {
@@ -147,6 +156,7 @@ impl Reader {
                         packet.pts = packet.pts.map(|pts| progress.clock.place(packet.pid, pts));
                         if let Some(since) = progress.dropped.take() {
                             self.tell.news(News::Resumed(since.elapsed()));
+                            progress.fruitless = false;
                         }
                         self.waiting.fetch_add(packet.data.len(), Ordering::Relaxed);
                         Item::Packet(packet)
@@ -206,20 +216,22 @@ struct Join {
     tracks: HashMap<u16, Codec>,
     /// Whether the new connection starts before the picture it's looking for.
     overlaps: Option<bool>,
+    /// When to stop looking.
+    until: Instant,
 }
 
 impl Join {
-    fn new(progress: &Progress) -> Join {
+    fn new(progress: &Progress, until: Instant) -> Join {
         let known = |track: &&Track| progress.clock.last.contains_key(&track.pid);
-        Join { tracks: progress.tracks.iter().filter(known).map(|t| (t.pid, t.codec)).collect(), overlaps: None }
+        Join { tracks: progress.tracks.iter().filter(known).map(|t| (t.pid, t.codec)).collect(), overlaps: None, until }
     }
 
-    /// Whether to pass a packet on.
-    fn take(&mut self, packet: &Packet, clock: &mut Clock) -> bool {
+    /// Whether to pass a packet on. Without `look`, any complete picture will do.
+    fn take(&mut self, packet: &Packet, clock: &mut Clock, look: bool) -> bool {
         let Some(&codec) = self.tracks.get(&packet.pid) else { return true };
         let (Some(pts), Some(&last)) = (packet.pts, clock.last.get(&packet.pid)) else { return false };
         let after = pts + clock.shift - last;
-        let elsewhere = !(-BEHIND..=AHEAD).contains(&after);
+        let elsewhere = !(-BEHIND..=AHEAD).contains(&after) || (!look && after < 0);
         if !codec.is_video() {
             // Once the picture has found its place, if the clock has started again.
             let keep = after > 0 && !elsewhere;
@@ -268,16 +280,16 @@ mod tests {
 
     /// What's passed on of a stream that drops after `first` packets, with `then` sent on connecting
     /// again.
-    fn rejoined(first: usize, then: &[Packet]) -> (Vec<(u16, i64)>, usize) {
+    fn rejoined(first: usize, then: &[Packet], look: bool) -> (Vec<(u16, i64)>, usize) {
         let (tracks, packets) = stream();
         let mut progress = Progress { tracks, ..Progress::default() };
         let mut out = Vec::new();
         for packet in &packets[..first] {
             out.push((packet.pid, progress.clock.place(packet.pid, packet.pts.unwrap())));
         }
-        let mut join = Join::new(&progress);
+        let mut join = Join::new(&progress, Instant::now());
         for packet in then {
-            if join.take(packet, &mut progress.clock) {
+            if join.take(packet, &mut progress.clock, look) {
                 out.push((packet.pid, progress.clock.place(packet.pid, packet.pts.unwrap())));
             }
         }
@@ -301,7 +313,7 @@ mod tests {
     fn what_was_sent_before_is_skipped_and_nothing_is_missed() {
         let (_, packets) = stream();
         for first in 6..packets.len() - 6 {
-            let (out, unplaced) = rejoined(first, &packets);
+            let (out, unplaced) = rejoined(first, &packets, true);
             for track in [VIDEO, SOUND] {
                 assert_eq!(of(track, &out), of(track, &all(&packets)), "dropped after {first}");
             }
@@ -316,7 +328,7 @@ mod tests {
         // A long one is closed up, rather than leaving the picture still for as long.
         for (gap, shift) in [(5 * SECOND, 0), (20 * SECOND, before.last().unwrap() + PICTURE - before[0] - 20 * SECOND)]
         {
-            let (out, unplaced) = rejoined(packets.len(), &moved(gap));
+            let (out, unplaced) = rejoined(packets.len(), &moved(gap), true);
             let after: Vec<i64> = before.iter().map(|time| time + gap + shift).collect();
             assert_eq!(of(VIDEO, &out)[before.len()..], after);
             assert_eq!(unplaced, 0);
@@ -324,7 +336,7 @@ mod tests {
         let later = moved(20 * SECOND);
         // Joining partway, that's the file's second complete one: its eleventh picture.
         let first = later.iter().position(|p| p.pid == VIDEO).unwrap();
-        let (out, unplaced) = rejoined(packets.len(), &later[first + 1..]);
+        let (out, unplaced) = rejoined(packets.len(), &later[first + 1..], true);
         let after = &of(VIDEO, &out)[before.len()..];
         assert_eq!((after.len(), after[0]), (before.len() - 10, before.last().unwrap() + PICTURE));
         assert_eq!(unplaced, 0);
@@ -336,7 +348,7 @@ mod tests {
         let (video, sound) = (of(VIDEO, &all(&packets)), of(SOUND, &all(&packets)));
         for by in [-40_000 * SECOND, 5_000 * SECOND] {
             // On a new connection, and in the middle of one.
-            let (joined, unplaced) = rejoined(packets.len(), &moved(by));
+            let (joined, unplaced) = rejoined(packets.len(), &moved(by), true);
             assert_eq!(unplaced, 0);
             let mut clock = Clock::default();
             let mut within = Vec::new();
@@ -352,6 +364,19 @@ mod tests {
                 assert_eq!(apart, sound.last().unwrap() - video.last().unwrap());
             }
         }
+    }
+
+    #[test]
+    fn a_film_that_starts_again_carries_on_from_its_start() {
+        let (_, packets) = stream();
+        let (video, sound) = (of(VIDEO, &all(&packets)), of(SOUND, &all(&packets)));
+        assert_eq!(rejoined(packets.len(), &packets, true).0.len(), packets.len());
+        let (out, unplaced) = rejoined(packets.len(), &packets, false);
+        assert_eq!(unplaced, 0);
+        let (again, heard) = (of(VIDEO, &out), of(SOUND, &out));
+        assert_eq!((again.len(), again[video.len()]), (2 * video.len(), video.last().unwrap() + PICTURE));
+        assert!(heard.windows(2).all(|w| w[1] > w[0]), "{heard:?}");
+        assert!(heard.len() > sound.len());
     }
 
     #[test]

@@ -5,8 +5,10 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-font8x8 = { version = "0.3", default-features = false }
 serde_json.workspace = true
 platform = { path = "../platform" }
 player = { path = "../player" }
+playlists = { path = "../playlists" }
+store = { path = "../store" }
 stream = { path = "../stream" }
+ui = { path = "../ui" }

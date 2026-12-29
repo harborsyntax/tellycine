@@ -6,7 +6,8 @@ pub mod refresh;
 
 use playlists::xtream::Login;
 use refresh::Fetched;
-use rusqlite::{Connection, OptionalExtension, Result, params};
+pub use rusqlite::Result;
+use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 use stream::http::Source;
 

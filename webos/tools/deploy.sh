@@ -2,8 +2,10 @@
 # Installs a test build on a rooted TV, opens it and shows its log. Runs on any computer that reaches
 # the TV, including Windows with Git Bash: deploy.sh <TV's address> <commit> <sha256> [tour]
 # With "tour", the app plays every channel in turn by itself and times them.
-# tools/publish-test-build.sh prints the commit and checksum. If there's a channels.txt beside it, that
-# goes to the TV too: one "name = address" a line. Keep it out of git, as addresses hold logins.
+# tools/publish-test-build.sh prints the commit and checksum. If there's a playlists.txt beside it, that
+# goes to the TV too, one playlist a line: "name = M3U link" or "name = server username password".
+# Without one, channels.txt can list single channels: "name = address". Keep both out of git, as they
+# hold logins.
 set -euo pipefail
 tv=$1 commit=$2 sha256=$3 params=${4:+,\"params\":{\"$4\":true\}}
 id=app.tellycine.webos
@@ -29,9 +31,11 @@ connect -tt "root@$tv" "
     [ \$ok != 0 ]
 " < /dev/null
 
-if [ -f channels.txt ]; then
-    connect "root@$tv" "cat > $folder/channels.txt" < channels.txt
-fi
+for file in playlists.txt channels.txt; do
+    if [ -f "$file" ]; then
+        connect "root@$tv" "cat > $folder/$file" < "$file"
+    fi
+done
 
 connect -tt "root@$tv" "
     luna-send -w 8000 -n 1 luna://com.webos.applicationManager/launch '{\"id\":\"$id\"$params}'
