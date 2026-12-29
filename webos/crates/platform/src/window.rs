@@ -31,7 +31,9 @@ pub enum Event {
     Wheel {
         y: i32,
     },
-    /// SDL's window event, by number: shown, hidden, focus gained and so on.
+    /// The window has a new size, or has to be drawn again.
+    Redraw,
+    /// SDL's other window events, by number: shown, hidden, focus gained and so on.
     Window(u8),
     /// The TV is putting the app in the background or bringing it back, by SDL's number.
     Lifecycle(u32),
@@ -197,7 +199,10 @@ unsafe fn translate(event: &sdl::Event) -> Option<Event> {
         Some(match event.kind {
             sdl::QUIT => Event::Quit,
             kind @ sdl::APP_FIRST..=sdl::APP_LAST => Event::Lifecycle(kind),
-            sdl::WINDOWEVENT => Event::Window(event.window.event),
+            sdl::WINDOWEVENT => match event.window.event {
+                sdl::WINDOWEVENT_EXPOSED | sdl::WINDOWEVENT_SIZE_CHANGED => Event::Redraw,
+                other => Event::Window(other),
+            },
             sdl::KEYDOWN => Event::KeyDown {
                 key: Key::from_scancode(event.key.scancode),
                 scancode: event.key.scancode,

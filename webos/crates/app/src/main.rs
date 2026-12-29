@@ -64,18 +64,19 @@ fn describe(window: &Window) {
 
 fn run(started: Instant) -> Result<(), String> {
     let window = Window::open("Tellycine", SIZE.0, SIZE.1)?;
-    let mut draw = Draw::new(&window.gl, window.size())?;
+    let mut draw = Draw::new(&window.gl)?;
     let mut lines: VecDeque<String> = VecDeque::new();
     let mut last_back: Option<Instant> = None;
     let mut test: Option<Test> = None;
     let mut result = String::from("Press OK to test how smoothly it draws");
     let mut first = true;
     let mut changed = true;
+    let mut size = window.size();
 
     loop {
         if changed || test.is_some() {
             paint(&mut draw, &lines, &result, test.as_ref());
-            draw.finish(&window.gl);
+            draw.finish(&window.gl, window.size());
             window.swap();
             changed = false;
         }
@@ -139,6 +140,13 @@ fn run(started: Instant) -> Result<(), String> {
                     }
                 }
                 Event::PointerMoved { .. } => {}
+                Event::Redraw => {
+                    changed = true;
+                    if size != window.size() {
+                        size = window.size();
+                        log!("window: now {}x{}", size.0, size.1);
+                    }
+                }
                 other => log!("{other:?}"),
             }
         }

@@ -22,8 +22,10 @@ void main() { gl_FragColor = v_colour * texture2D(atlas, v_texel).a; }";
 const ATLAS: (usize, usize) = (128, 64);
 const FLOATS: usize = 8;
 
+/// The size everything is laid out for. It's stretched to the window's own, which the TV can change.
+const LAYOUT: (f32, f32) = (1920.0, 1080.0);
+
 pub struct Draw {
-    size: (f32, f32),
     vertices: Vec<f32>,
 }
 
@@ -60,7 +62,7 @@ fn shader(gl: &Gl, kind: c_uint, source: &CStr) -> Result<c_uint, String> {
 }
 
 impl Draw {
-    pub fn new(gl: &Gl, (width, height): (i32, i32)) -> Result<Draw, String> {
+    pub fn new(gl: &Gl) -> Result<Draw, String> {
         let (vertex, fragment) = (shader(gl, gl::VERTEX_SHADER, VERTEX)?, shader(gl, gl::FRAGMENT_SHADER, FRAGMENT)?);
         let pixels = atlas();
         // SAFETY: names are C strings, and the texture's size matches its pixels.
@@ -95,14 +97,13 @@ impl Draw {
                 gl::UNSIGNED_BYTE,
                 pixels.as_ptr().cast(),
             );
-            (gl.viewport)(0, 0, width, height);
             (gl.blend_func)(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
         }
-        Ok(Draw { size: (width as f32, height as f32), vertices: Vec::new() })
+        Ok(Draw { vertices: Vec::new() })
     }
 
     fn quad(&mut self, [x, y, w, h]: [f32; 4], [u, v, uw, vh]: [f32; 4], [r, g, b, a]: Colour) {
-        let place = |x: f32, y: f32| (x / self.size.0 * 2.0 - 1.0, 1.0 - y / self.size.1 * 2.0);
+        let place = |x: f32, y: f32| (x / LAYOUT.0 * 2.0 - 1.0, 1.0 - y / LAYOUT.1 * 2.0);
         // Colours are multiplied by their opacity, as the TV expects when it puts the window over
         // the video.
         let colour = [r * a, g * a, b * a, a];
@@ -132,10 +133,11 @@ impl Draw {
     }
 
     /// Clears the window to transparent and draws everything added since the last frame.
-    pub fn finish(&mut self, gl: &Gl) {
+    pub fn finish(&mut self, gl: &Gl, (width, height): (i32, i32)) {
         let stride = (FLOATS * size_of::<f32>()) as i32;
         // SAFETY: the pointers are into `vertices`, which outlives the draw, and the count is its own.
         unsafe {
+            (gl.viewport)(0, 0, width, height);
             (gl.clear_color)(0.0, 0.0, 0.0, 0.0);
             (gl.clear)(gl::COLOR_BUFFER_BIT);
             (gl.enable)(gl::BLEND);
