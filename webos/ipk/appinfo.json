@@ -1,0 +1,16 @@
+{
+  "id": "app.tellycine.webos",
+  "version": "0.0.1",
+  "vendor": "Tellycine",
+  "type": "native",
+  "main": "tellycine",
+  "title": "Tellycine",
+  "appDescription": "Live TV",
+  "icon": "icon.png",
+  "largeIcon": "icon-large.png",
+  "bgColor": "#120D0A",
+  "iconColor": "#120D0A",
+  "splashBackground": "splash.png",
+  "resolution": "1920x1080",
+  "nativeLifeCycleInterfaceVersion": 2
+}

@@ -2,7 +2,9 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** plan only. Nothing here has run on the GX yet. "Checked" below means checked in documentation, in another project's source or in a build, as stated.
+**Status:** milestone 0 is built and waiting for its first run on the GX.
+
+**The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
 
 ## Decisions
 
@@ -19,14 +21,14 @@ A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5
 
 Speed doesn't separate them. The TV's hardware decodes the video either way, and how fast the app feels depends on its design (below), not on the compiler. What does separate them:
 
-- **It's proven on LG TVs.** Płyń, a native Plex client, is almost all Rust with SDL2 and OpenGL ES. It supports webOS 4 and later, reports 60 fps on a 2019 set, and has played video on an LG CX with webOS 5.6.2. The CX is the GX's sibling from the same year.
+- **It's proven on LG TVs.** Płyń, a native Plex client, is almost all Rust with SDL2 and OpenGL ES. It supports webOS 4 and later, reports 60 fps on a 2019 set, and has played video on an LG CX with webOS 5.6.2-21, the same build as our GX.
 - **The app reads untrusted data all day:** playlists, guides and broadcast streams, often malformed. In C++ a parsing mistake is a crash or worse. In Rust it's normally an error we handle.
 - **Threads.** Network, stream reading, guide import and drawing all run at once. Rust catches most data-sharing mistakes when compiling.
 - **One tool** builds, tests and fetches libraries, on a PC and for the TV.
 
 C++ is still needed in one place: LG's player is a C++ class with no C interface. A shim of a few hundred lines wraps it. It looks its functions up when the app starts, because their names differ between webOS versions.
 
-**What would change this:** Rust's documentation gives Linux 4.15 and glibc 2.27 as the minimum for this ARM target, and another webOS 5 TV has been reported with Linux 4.4. Płyń uses the same target and runs, so I expect it to work, but it's the first thing to check on the GX. If it fails, the fallback is C++ with the same design.
+**What would change this:** Rust's documentation gives Linux 4.15 and glibc 2.27 as the minimum for this ARM target. The GX has glibc 2.28 but Linux 4.4. Płyń uses the same target and runs, so it should work, but it's the first thing to check on the GX. If it fails, the fallback is C++ with the same design.
 
 **Not chosen:** a web app (what most LG apps are; slower, and little control over the stream), or reusing the Kotlin code (there's no Java runtime on the TV, and Kotlin/Native doesn't fit its 32-bit ARM variant).
 
@@ -93,15 +95,14 @@ webos/
     stream/            HTTP, MPEG-TS, HLS, buffering
     player/            channel changes, reconnects, timings
     ui/                drawing, text, focus, screens
-    platform-webos/    window, remote, Starfish and its C++ shim
-    platform-desktop/  the same app in a window on a PC, without the TV's decoder
+    platform/          window, remote, Starfish and its C++ shim; on a PC, just a window
     app/
   ipk/                 appinfo.json, icons
   tools/               set-up, deploy, logs
 ```
 
 - **From the Android app:** about 1,100 lines of `core` matter for Live TV (M3U, Xtream, XMLTV, guide matching, guide addresses). They're rewritten in Rust **along with their tests**, so both apps read playlists the same way.
-- **Only `platform-webos` knows about LG.** Everything else runs and is tested on a PC and in CI.
+- **Only `platform` knows about LG.** Everything else runs and is tested on a PC and in CI.
 - **Libraries:** SQLite and TLS are built in. The TV's OpenSSL on webOS 5 is 1.0.2, which has no TLS 1.3.
 
 ## Milestones
@@ -137,7 +138,7 @@ Test channel addresses stay in a file on the PC or TV that git ignores: they con
 | Risk | What we do about it |
 | --- | --- |
 | LG's player library is undocumented and varies by webOS version | Milestone 1 comes before any interface work |
-| Rust's stated minimums may be newer than the GX's system | First check in milestone 0; C++ is the fallback |
+| Rust asks for a newer Linux than the GX has (4.15, against 4.4) | First check in milestone 0; C++ is the fallback |
 | Channel changes are slow when formats differ | Measure in milestone 1; keep the player open where formats match |
 | An LG update could remove root | Keep automatic updates off. LG has patched the known methods in current webOS 5 firmware |
 | Licences: Płyń is GPL-3.0, Kodi GPL-2.0 or later, SS4S LGPL-3.0, and Tellycine has no licence file | Learn from them, copy no code |

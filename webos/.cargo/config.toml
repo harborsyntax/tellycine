@@ -1,0 +1,9 @@
+# The TV runs 32-bit ARM programs that pass floats in ordinary registers ("softfp"). Rust's target
+# assumes there's no floating-point hardware at all: these turn it on without changing how floats
+# are passed. "+neon" without "-soft-float" crashes the compiler (Rust 1.97).
+# tools/build.sh sets the linker, which comes from the webOS SDK.
+[target.armv7-unknown-linux-gnueabi]
+rustflags = [
+    "-Ctarget-cpu=cortex-a53",
+    "-Ctarget-feature=-soft-float,+neon",
+]
