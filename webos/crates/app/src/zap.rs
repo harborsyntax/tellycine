@@ -1,6 +1,8 @@
-//! What the remote does: which channel to change to and when, and what to show meanwhile. It knows
-//! nothing of the TV, so it can be tested with made-up times.
+//! What the remote does while watching: which channel to change to and when, and what to show
+//! meanwhile. It knows nothing of the TV, so it can be tested with made-up times.
 
+use crate::browse::View;
+use crate::channels::{Channels, List, Mark};
 use platform::keys::Key;
 use std::time::{Duration, Instant};
 use store::{Channel, Lineup};
@@ -22,38 +24,20 @@ const MESSAGE: Duration = Duration::from_secs(2);
 pub enum Action {
     /// Open the current channel.
     Open,
+    /// Open the channel list or the guide.
+    Browse(View),
+    /// Go to the channel that's been typed, in the list or guide that's open.
+    Jump(usize),
     Leave,
 }
 
-/// Which channel it was, to find it again when the playlist has been refreshed or the app opened.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Mark {
-    pub playlist: i64,
-    pub id: String,
-    pub name: String,
-}
-
-impl Mark {
-    pub fn of(channel: &Channel) -> Mark {
-        Mark { playlist: channel.playlist, id: channel.id.clone(), name: channel.name.clone() }
-    }
-
-    pub fn read(text: &str) -> Option<Mark> {
-        let mut parts = text.splitn(3, '\t');
-        let playlist = parts.next()?.parse().ok()?;
-        Some(Mark { playlist, id: parts.next()?.to_owned(), name: parts.next()?.to_owned() })
-    }
-
-    pub fn write(&self) -> String {
-        format!("{}\t{}\t{}", self.playlist, self.id, self.name)
-    }
-}
-
 pub struct Zap {
-    lineup: Lineup,
-    numbers: Vec<Option<i64>>,
-    /// The first channel of each category that has any, in the categories' order.
-    firsts: Vec<(usize, usize)>,
+    pub channels: Channels,
+    /// What CH+ and CH− go through, and its channels' places.
+    list: List,
+    members: Vec<usize>,
+    /// The channel list or the guide is open, so typed numbers are for that.
+    pub browsing: bool,
     /// The channel in the banner, which is open or about to be, and its place in the lineup.
     current: Option<Channel>,
     at: usize,
@@ -73,11 +57,12 @@ pub struct Zap {
 }
 
 impl Zap {
-    pub fn new(now: Instant) -> Zap {
+    pub fn new(channels: Channels, now: Instant) -> Zap {
         Zap {
-            lineup: Lineup::default(),
-            numbers: Vec::new(),
-            firsts: Vec::new(),
+            members: channels.members(List::All),
+            channels,
+            list: List::All,
+            browsing: false,
             current: None,
             at: 0,
             open: None,
@@ -93,52 +78,58 @@ impl Zap {
         }
     }
 
-    /// Takes a new lineup, and stays on the same channel.
+    /// Takes a new lineup, and stays on the same channel in the same list.
     pub fn set_lineup(&mut self, lineup: Lineup) {
-        self.lineup = lineup;
-        let channels = &self.lineup.channels;
-        // Playlists without numbers of their own are numbered in order.
-        self.numbers = Vec::with_capacity(channels.len());
-        for playlist in channels.chunk_by(|a, b| a.playlist == b.playlist) {
-            let own = playlist.iter().any(|c| c.number.is_some());
-            self.numbers.extend((1..).zip(playlist).map(|(i, c)| if own { c.number } else { Some(i) }));
-        }
-        let mut firsts = vec![None; self.lineup.categories.len()];
-        for (i, category) in channels.iter().enumerate().filter_map(|(i, c)| Some((i, c.category?))) {
-            firsts[category].get_or_insert(i);
-        }
-        self.firsts = firsts.into_iter().enumerate().filter_map(|(c, first)| Some((c, first?))).collect();
+        let list = self.channels.write(self.list);
+        self.channels.set_lineup(lineup);
         if let Some(mark) = self.current.as_ref().map(Mark::of) {
-            match self.find(&mark) {
-                Some(at) => (self.at, self.current) = (at, Some(self.lineup.channels[at].clone())),
+            match self.channels.find(&mark) {
+                Some(at) => (self.at, self.current) = (at, self.channels.get(at).cloned()),
                 // Gone from the playlist, but still playing. Up and down carry on from about there.
                 None => {
-                    self.at = self.at.min(self.lineup.channels.len().saturating_sub(1));
+                    self.at = self.at.min(self.channels.len().saturating_sub(1));
                     self.current.iter_mut().for_each(|c| c.category = None);
                 }
             }
         }
+        self.set_list(self.channels.read(&list));
+    }
+
+    pub fn list(&self) -> List {
+        self.list
+    }
+
+    pub fn set_list(&mut self, list: List) {
+        self.list = list;
+        self.members = self.channels.members(list);
+    }
+
+    pub fn set_favourite(&mut self, at: usize, on: bool) {
+        self.channels.set_favourite(at, on);
+        self.set_list(self.list);
     }
 
     pub fn current(&self) -> Option<&Channel> {
         self.current.as_ref()
     }
 
+    /// The current channel's place in the lineup, if it's still there.
+    pub fn at(&self) -> Option<usize> {
+        (self.channels.get(self.at)?.id == self.current.as_ref()?.id).then_some(self.at)
+    }
+
     pub fn number(&self) -> Option<i64> {
-        let listed = self.lineup.channels.get(self.at)?.id == self.current.as_ref()?.id;
-        self.numbers[self.at].filter(|_| listed)
+        self.channels.number(self.at()?)
     }
 
-    pub fn category(&self) -> Option<&str> {
-        let category = self.current.as_ref()?.category?;
-        Some(&self.lineup.categories.get(category)?.name)
-    }
-
-    /// The current channel's playlist, if there's more than one.
-    pub fn playlist(&self) -> Option<&str> {
-        let playlist = self.current.as_ref()?.playlist;
-        let found = self.lineup.playlists.iter().find(|(id, _)| *id == playlist)?;
-        (self.lineup.playlists.len() > 1).then_some(&found.1)
+    /// The channels next to this one in the list, nearest first.
+    pub fn neighbours(&self, each_way: usize) -> impl Iterator<Item = &Channel> {
+        let (count, next) = (self.members.len(), self.members.partition_point(|at| *at <= self.at));
+        let ways = (0..each_way.min(count)).flat_map(move |i| {
+            let before = self.members.partition_point(|at| *at < self.at);
+            [(next + i) % count, (before + count - 1 - i % count) % count]
+        });
+        ways.filter_map(|i| self.channels.get(self.members[i]))
     }
 
     pub fn previous(&self) -> Option<&Mark> {
@@ -149,29 +140,30 @@ impl Zap {
         self.previous = previous;
     }
 
-    /// The channel, by its name in the playlist's own terms, or failing that by what it's called.
-    fn find(&self, mark: &Mark) -> Option<usize> {
-        let of = |same: &dyn Fn(&Channel) -> bool| {
-            self.lineup.channels.iter().position(|c| c.playlist == mark.playlist && same(c))
-        };
-        of(&|c| c.id == mark.id).or_else(|| of(&|c| c.name == mark.name))
-    }
-
     /// Opens the channel from last time, or the first.
     pub fn begin(&mut self, last: Option<&Mark>, now: Instant) -> Option<Action> {
-        let at = last.and_then(|mark| self.find(mark)).unwrap_or(0);
+        let at = last.and_then(|mark| self.channels.find(mark)).unwrap_or(0);
         self.go(at, now)
     }
 
-    /// Moves to a channel and opens it now.
+    /// Moves to a channel and opens it now. If it isn't in the list, the list becomes its category.
     fn go(&mut self, at: usize, now: Instant) -> Option<Action> {
         self.show(at, now)?;
+        if !self.channels.contains(self.list, at) {
+            self.set_list(self.channels.home(at));
+        }
         self.open(now)
+    }
+
+    /// Watches a channel chosen from a list.
+    pub fn watch(&mut self, at: usize, list: List, now: Instant) -> Option<Action> {
+        self.set_list(list);
+        self.go(at, now)
     }
 
     /// Moves the banner to a channel.
     fn show(&mut self, at: usize, now: Instant) -> Option<()> {
-        self.current = Some(self.lineup.channels.get(at)?.clone());
+        self.current = Some(self.channels.get(at)?.clone());
         self.at = at;
         self.banner = Some(now);
         self.picture = None;
@@ -192,8 +184,16 @@ impl Zap {
         Some(Action::Open)
     }
 
-    /// Moves to a channel, opening it now or once the presses stop.
-    fn step(&mut self, at: usize, repeat: bool, now: Instant) -> Option<Action> {
+    /// Moves to the next channel in the list, or the one before, opening it now or once the presses
+    /// stop.
+    fn step(&mut self, forwards: bool, repeat: bool, now: Instant) -> Option<Action> {
+        // Works from a channel that isn't in the list too.
+        let next = if forwards {
+            self.members.get(self.members.partition_point(|at| *at <= self.at)).or(self.members.first())
+        } else {
+            self.members[..self.members.partition_point(|at| *at < self.at)].last().or(self.members.last())
+        };
+        let at = *next?;
         let quick = repeat || self.moved.is_some_and(|last| now - last < QUICK);
         self.moved = Some(now);
         if !quick {
@@ -204,24 +204,12 @@ impl Zap {
         None
     }
 
-    fn next_category(&self, forwards: bool) -> Option<usize> {
-        let here = self.current.as_ref().and_then(|c| c.category);
-        let later = |(category, _): &&(usize, usize)| here.is_none_or(|here| *category > here);
-        let earlier = |(category, _): &&(usize, usize)| here.is_none_or(|here| *category < here);
-        let next = if forwards {
-            self.firsts.iter().find(later).or(self.firsts.first())
-        } else {
-            self.firsts.iter().rev().find(earlier).or(self.firsts.last())
-        };
-        next.map(|(_, first)| *first)
-    }
-
     /// The channel with this number: in this playlist first, then in the others.
     fn numbered(&self, number: i64) -> Option<usize> {
         let here = self.current.as_ref().map(|c| c.playlist);
         let mut others = None;
-        for (i, _) in self.numbers.iter().enumerate().filter(|(_, n)| **n == Some(number)) {
-            if Some(self.lineup.channels[i].playlist) == here {
+        for (i, _) in self.channels.numbers().iter().enumerate().filter(|(_, n)| **n == Some(number)) {
+            if self.channels.get(i).map(|c| c.playlist) == here {
                 return Some(i);
             }
             others.get_or_insert(i);
@@ -235,6 +223,10 @@ impl Zap {
 
     fn enter(&mut self, now: Instant) -> Option<Action> {
         match self.typed_number() {
+            Some(at) if self.browsing => {
+                self.typed.clear();
+                Some(Action::Jump(at))
+            }
             Some(at) => self.go(at, now),
             None => {
                 self.message = Some((format!("There's no channel {}", self.typed), now + MESSAGE));
@@ -244,18 +236,36 @@ impl Zap {
         }
     }
 
+    /// Says something for a moment.
+    pub fn say(&mut self, message: &str, now: Instant) {
+        self.message = Some((message.into(), now + MESSAGE));
+    }
+
+    /// Whether a key belongs to a number that's being typed.
+    pub fn typing(&self, key: Key) -> bool {
+        matches!(key, Key::Digit(_)) || (!self.typed.is_empty() && matches!(key, Key::Ok | Key::Back))
+    }
+
+    /// Back, with nothing left to close: leaves if it's pressed again.
+    pub fn leave(&mut self, now: Instant) -> Option<Action> {
+        if self.back.is_some_and(|last| now - last < MESSAGE) {
+            return Some(Action::Leave);
+        }
+        self.back = Some(now);
+        self.message = Some(("Press Back again to leave Tellycine".into(), now + MESSAGE));
+        None
+    }
+
     pub fn key(&mut self, key: Key, repeat: bool, now: Instant) -> Option<Action> {
-        let count = self.lineup.channels.len();
         if key != Key::Back {
             self.back = None;
         }
+        let any = self.channels.len() > 0;
         match key {
-            Key::ChannelUp | Key::Up if count > 0 => self.step((self.at + 1) % count, repeat, now),
-            Key::ChannelDown | Key::Down if count > 0 => self.step((self.at + count - 1) % count, repeat, now),
-            Key::Left | Key::Right => {
-                let at = self.next_category(key == Key::Right)?;
-                self.step(at, repeat, now)
-            }
+            Key::ChannelUp | Key::Up => self.step(true, repeat, now),
+            Key::ChannelDown | Key::Down => self.step(false, repeat, now),
+            Key::Left if any && !repeat => Some(Action::Browse(View::List)),
+            Key::Right | Key::Guide if any && !repeat => Some(Action::Browse(View::Guide)),
             Key::Digit(digit) if !repeat => {
                 self.message = None;
                 self.typed.push(char::from(b'0' + digit));
@@ -263,7 +273,11 @@ impl Zap {
                 let typed: i64 = self.typed.parse().unwrap_or(0);
                 let longer =
                     |n: &i64| std::iter::successors(Some(n / 10), |n| Some(n / 10)).take(18).any(|n| n == typed);
-                let more = if typed == 0 { self.typed.len() < 4 } else { self.numbers.iter().flatten().any(longer) };
+                let more = if typed == 0 {
+                    self.typed.len() < 4
+                } else {
+                    self.channels.numbers().iter().flatten().any(longer)
+                };
                 if more { None } else { self.enter(now) }
             }
             Key::Ok if !self.typed.is_empty() => self.enter(now),
@@ -275,7 +289,7 @@ impl Zap {
                 None
             }
             Key::Blue if !repeat => {
-                let at = self.find(self.previous.as_ref()?)?;
+                let at = self.channels.find(self.previous.as_ref()?)?;
                 self.go(at, now)
             }
             Key::Back if !repeat => {
@@ -283,11 +297,10 @@ impl Zap {
                     self.typed.clear();
                 } else if self.banner_shown(now) {
                     self.banner = None;
-                } else if self.back.is_some_and(|last| now - last < MESSAGE) {
-                    return Some(Action::Leave);
+                } else if any {
+                    return Some(Action::Browse(View::Guide));
                 } else {
-                    self.back = Some(now);
-                    self.message = Some(("Press Back again to leave Tellycine".into(), now + MESSAGE));
+                    return self.leave(now);
                 }
                 None
             }
@@ -346,7 +359,7 @@ impl Zap {
 
     /// What's been typed so far, and the channel it is.
     pub fn typed(&self) -> Option<(&str, Option<&str>)> {
-        let name = || Some(self.lineup.channels[self.typed_number()?].name.as_str());
+        let name = || Some(self.channels.get(self.typed_number()?)?.name.as_str());
         (!self.typed.is_empty()).then(|| (self.typed.as_str(), name()))
     }
 
@@ -365,34 +378,7 @@ impl Zap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use store::Category;
-
-    fn channel(playlist: i64, name: &str, number: Option<i64>, category: usize) -> Channel {
-        Channel {
-            playlist,
-            id: format!("id {name}"),
-            name: name.into(),
-            number,
-            category: Some(category),
-            source: stream::http::Source::new(format!("http://h/{name}")),
-        }
-    }
-
-    fn lineup() -> Lineup {
-        let category = |playlist, name: &str| Category { playlist, name: name.into() };
-        Lineup {
-            playlists: vec![(1, "One".into()), (2, "Two".into())],
-            categories: vec![category(1, "News"), category(1, "Empty"), category(1, "Sport"), category(2, "All")],
-            channels: vec![
-                channel(1, "a", Some(1), 0),
-                channel(1, "b", Some(2), 0),
-                channel(1, "c", Some(12), 2),
-                channel(1, "d", Some(120), 2),
-                channel(2, "e", None, 3),
-                channel(2, "f", None, 3),
-            ],
-        }
-    }
+    use crate::channels::tests::lineup;
 
     struct Try {
         zap: Zap,
@@ -403,8 +389,7 @@ mod tests {
     impl Try {
         fn new() -> Try {
             let start = Instant::now();
-            let mut zap = Zap::new(start);
-            zap.set_lineup(lineup());
+            let zap = Zap::new(Channels::new(lineup(), Vec::new()), start);
             let mut new = Try { zap, start, opened: Vec::new() };
             let action = new.zap.begin(None, start);
             new.did(action);
@@ -522,7 +507,6 @@ mod tests {
         let mut t = Try::new();
         t.key(1000, Key::ChannelDown);
         assert_eq!((t.name(), t.zap.number()), ("f", Some(2)));
-        assert_eq!((t.zap.playlist(), t.zap.category()), (Some("Two"), Some("All")));
         t.key(2000, Key::Digit(1));
         t.key(2100, Key::Ok);
         assert_eq!(t.name(), "e");
@@ -533,28 +517,55 @@ mod tests {
     }
 
     #[test]
-    fn left_and_right_go_to_the_next_category_with_channels() {
+    fn up_and_down_stay_in_the_list_a_channel_was_chosen_from() {
         let mut t = Try::new();
-        for (ms, key, name) in [
-            (1000, Key::Right, "c"),
-            (2000, Key::Right, "e"),
-            (3000, Key::Right, "a"),
-            (4000, Key::Left, "e"),
-            (5000, Key::Left, "c"),
-        ] {
+        let action = t.zap.watch(2, List::Category(2), t.at(500));
+        t.did(action);
+        for (ms, key, name) in
+            [(1000, Key::ChannelUp, "d"), (2000, Key::ChannelUp, "c"), (3000, Key::Down, "d"), (4000, Key::Down, "c")]
+        {
             t.key(ms, key);
             assert_eq!(t.name(), name);
         }
+        let near: Vec<&str> = t.zap.neighbours(1).map(|c| c.name.as_str()).collect();
+        assert_eq!(near, ["d", "d"]);
+        // A number from elsewhere takes the list with it.
+        t.key(5000, Key::Digit(2));
+        assert_eq!((t.name(), t.zap.list()), ("b", List::Category(0)));
+        t.key(6000, Key::ChannelUp);
+        assert_eq!(t.name(), "a");
+        // A favourite that isn't one any more is still where up and down start from.
+        t.zap.set_favourite(0, true);
+        t.zap.set_favourite(4, true);
+        t.zap.set_list(List::Favourites);
+        t.zap.set_favourite(0, false);
+        t.key(7000, Key::ChannelDown);
+        assert_eq!(t.name(), "e");
+    }
+
+    #[test]
+    fn the_list_and_guide_open_and_take_numbers() {
+        let mut t = Try::new();
+        assert_eq!(t.key(1000, Key::Left), Some(Action::Browse(View::List)));
+        assert_eq!(t.key(1100, Key::Right), Some(Action::Browse(View::Guide)));
+        assert_eq!(t.key(1200, Key::Guide), Some(Action::Browse(View::Guide)));
+        t.zap.browsing = true;
+        assert!(t.zap.typing(Key::Digit(1)) && !t.zap.typing(Key::Ok));
+        assert_eq!(t.key(2000, Key::Digit(2)), Some(Action::Jump(1)));
+        assert_eq!(t.key(3000, Key::Digit(1)), None);
+        assert!(t.zap.typing(Key::Ok));
+        assert_eq!(t.zap.tick(t.at(5000)), Some(Action::Jump(0)));
+        assert_eq!(t.opened, ["a"]);
     }
 
     #[test]
     fn blue_goes_between_two_channels() {
         let mut t = Try::new();
         assert_eq!(t.key(500, Key::Blue), None);
-        t.key(1000, Key::Right);
+        t.key(1000, Key::Down);
         t.key(2000, Key::Blue);
         t.key(3000, Key::Blue);
-        assert_eq!(t.opened, ["a", "c", "a", "c"]);
+        assert_eq!(t.opened, ["a", "f", "a", "f"]);
     }
 
     #[test]
@@ -587,11 +598,13 @@ mod tests {
         t.zap.picture(t.at(500));
         assert_eq!(t.key(1000, Key::Back), None);
         assert_eq!(t.zap.opacity(t.at(1000)), 0.0);
-        assert_eq!(t.key(2000, Key::Back), None);
+        assert_eq!(t.key(2000, Key::Back), Some(Action::Browse(View::Guide)));
+        assert_eq!(t.zap.leave(t.at(3000)), None);
         assert!(t.zap.message().is_some());
         // Too late, so it asks again.
-        assert_eq!(t.key(5000, Key::Back), None);
-        assert_eq!(t.key(6000, Key::Back), Some(Action::Leave));
+        assert_eq!(t.zap.leave(t.at(6000)), None);
+        assert_eq!(t.zap.leave(t.at(7000)), Some(Action::Leave));
+        t.until(7000);
         assert_eq!(t.key(7000, Key::Digit(1)), None);
         t.key(7100, Key::Back);
         assert_eq!(t.zap.typed(), None);
@@ -600,31 +613,28 @@ mod tests {
     #[test]
     fn a_refreshed_playlist_keeps_the_channel() {
         let mut t = Try::new();
-        t.key(1000, Key::Right);
+        let action = t.zap.watch(2, List::Category(2), t.at(1000));
+        t.did(action);
         let mut new = lineup();
         new.channels.remove(0);
         // As its address had a new code in it, which M3U channels are known by.
         new.channels[1].id = "new".into();
         t.zap.set_lineup(new.clone());
-        assert_eq!((t.name(), t.zap.number()), ("c", Some(12)));
+        assert_eq!((t.name(), t.zap.number(), t.zap.list()), ("c", Some(12), List::Category(2)));
         t.key(2000, Key::Up);
         assert_eq!(t.name(), "d");
         // Gone altogether, it plays on.
         new.channels.remove(2);
         t.zap.set_lineup(new);
-        assert_eq!((t.name(), t.zap.number(), t.zap.category()), ("d", None, None));
+        assert_eq!((t.name(), t.zap.number(), t.zap.at()), ("d", None, None));
         t.zap.set_lineup(Lineup::default());
         assert_eq!((t.name(), t.zap.number()), ("d", None));
         assert_eq!(t.key(3000, Key::Up), None);
     }
 
     #[test]
-    fn a_channel_is_remembered_by_name_and_all() {
-        let mark = Mark { playlist: 3, id: "x y".into(), name: "BBC\tOne".into() };
-        assert_eq!(Mark::read(&mark.write()), Some(mark));
-        assert_eq!(Mark::read("nonsense"), None);
-        let mut zap = Zap::new(Instant::now());
-        zap.set_lineup(lineup());
+    fn the_last_channel_is_opened_by_name_if_its_id_has_changed() {
+        let mut zap = Zap::new(Channels::new(lineup(), Vec::new()), Instant::now());
         let last = Mark { playlist: 2, id: "gone".into(), name: "f".into() };
         assert_eq!(zap.begin(Some(&last), Instant::now()), Some(Action::Open));
         assert_eq!(zap.current().unwrap().name, "f");

@@ -2,7 +2,7 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** milestones 0 and 1 are done. Milestone 2 is built, and in use with a full playlist. Still to check are a run of more than 12 minutes and the return from the background.
+**Status:** milestones 0 and 1 are done. Milestone 2 is built, and in use with a full playlist. Still to check are a run of more than 12 minutes and the return from the background. Milestone 3 is built, and has still to be measured on the TV.
 
 **The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
 

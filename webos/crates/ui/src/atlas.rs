@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-pub const SIDE: usize = 1024;
+pub const SIDE: usize = 2048;
 /// Left empty around each shape.
 const GAP: usize = 1;
 

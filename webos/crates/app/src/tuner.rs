@@ -38,9 +38,15 @@ pub enum Change {
     Trouble,
 }
 
+/// Part of the window, as fractions of its width and height.
+pub type Area = [f32; 4];
+pub const WHOLE: Area = [0.0, 0.0, 1.0, 1.0];
+
 pub struct Tuner {
     app: String,
     video: Option<VideoWindow>,
+    /// The part of the window the picture goes in.
+    area: Area,
     source: Source,
     session: Option<Session>,
     closing: Option<Closing>,
@@ -76,7 +82,15 @@ fn explain(why: &str) -> String {
     }
 }
 
-/// Where a picture goes in the window. SD is stretched to 16:9, as its size doesn't say its shape.
+/// Where a picture goes in part of a window.
+fn within(area: Area, picture: (i32, i32), window: (i32, i32)) -> [i32; 4] {
+    let (across, down) = (window.0 as f32, window.1 as f32);
+    let [x, y, w, h] = [area[0] * across, area[1] * down, area[2] * across, area[3] * down].map(|n| n.round() as i32);
+    let [left, top, width, height] = fit(picture, (w, h));
+    [x + left, y + top, width, height]
+}
+
+/// Where a picture goes in a window this size. SD is stretched to 16:9, as its size doesn't say its shape.
 fn fit(picture: (i32, i32), window: (i32, i32)) -> [i32; 4] {
     let (w, h) = window;
     if picture.0 <= 0 || picture.1 <= 576 {
@@ -100,6 +114,7 @@ impl Tuner {
         let tuner = Tuner {
             app: app.into(),
             video,
+            area: WHOLE,
             source: Source::default(),
             session: None,
             closing: None,
@@ -120,11 +135,17 @@ impl Tuner {
         tuner
     }
 
+    /// Moves the picture to this part of the window.
+    pub fn set_area(&mut self, window: &Window, area: Area) {
+        self.area = area;
+        self.place(window);
+    }
+
     /// Puts the picture where it goes, when it or the window changes.
     pub fn place(&self, window: &Window) {
         let Some(video) = &self.video else { return };
         let picture = self.format.as_ref().map_or((1920, 1080), |f| (f.picture.width as i32, f.picture.height as i32));
-        let to = fit(picture, window.size());
+        let to = within(self.area, picture, window.size());
         match window.place_video(video, picture, to) {
             Ok(()) => log!("video: {}x{} shown at {to:?}", picture.0, picture.1),
             Err(e) => log!("{e}"),
@@ -268,6 +289,11 @@ impl Tuner {
         self.state == State::Playing
     }
 
+    /// Whether a channel's open, however it's going.
+    pub fn on(&self) -> bool {
+        self.state != State::Off
+    }
+
     /// Whether anything's about to happen, so it's worth looking often.
     pub fn busy(&self) -> bool {
         !matches!(self.state, State::Playing | State::Off)
@@ -338,6 +364,14 @@ mod tests {
     fn other_shapes_get_bars_inside_the_window() {
         assert_eq!(fit((1440, 1080), (1920, 1080)), [240, 0, 1440, 1080]);
         assert_eq!(fit((1920, 800), (1920, 1080)), [0, 140, 1920, 800]);
+    }
+
+    #[test]
+    fn a_picture_can_be_in_a_corner() {
+        let corner = [0.7, 0.05, 0.25, 0.25];
+        assert_eq!(within(corner, (1920, 1080), (1920, 1080)), [1344, 54, 480, 270]);
+        assert_eq!(within(corner, (1440, 1080), (1920, 1080)), [1404, 54, 360, 270]);
+        assert_eq!(within(WHOLE, (1920, 1080), (1884, 1060)), [0, 0, 1884, 1060]);
     }
 
     #[test]

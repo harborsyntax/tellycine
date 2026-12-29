@@ -36,14 +36,37 @@ pub fn give_way() {
     }
 }
 
-/// The time of day where the TV is: hours and minutes.
-pub fn clock() -> (i32, i32) {
-    // SAFETY: both fill in what they're given, and an all-zero `tm` is valid.
-    unsafe {
-        let now = libc::time(std::ptr::null_mut());
+/// The time in seconds since 1970.
+pub fn now() -> i64 {
+    // SAFETY: a null pointer means it's only returned.
+    unsafe { libc::time(std::ptr::null_mut()) as i64 }
+}
+
+/// A time where the TV is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Local {
+    pub year: i32,
+    /// From 0.
+    pub day_of_year: i32,
+    /// From 0, for Sunday.
+    pub weekday: usize,
+    pub hour: i32,
+    pub minute: i32,
+}
+
+pub fn local(time: i64) -> Local {
+    // SAFETY: it fills in what it's given, and an all-zero `tm` is valid.
+    let local = unsafe {
         let mut local: libc::tm = std::mem::zeroed();
-        libc::localtime_r(&now, &mut local);
-        (local.tm_hour, local.tm_min)
+        libc::localtime_r(&(time as libc::time_t), &mut local);
+        local
+    };
+    Local {
+        year: local.tm_year + 1900,
+        day_of_year: local.tm_yday,
+        weekday: local.tm_wday.clamp(0, 6) as usize,
+        hour: local.tm_hour,
+        minute: local.tm_min,
     }
 }
 
@@ -76,14 +99,21 @@ pub fn report() -> Vec<String> {
     }
     // SAFETY: always succeeds.
     lines.push(format!("user: {}", unsafe { libc::getuid() }));
-    let (hours, minutes) = clock();
-    lines.push(format!("time: {hours}:{minutes:02}"));
+    let time = local(now());
+    lines.push(format!("time: {}:{:02}", time.hour, time.minute));
     lines
 }
 
 #[cfg(test)]
 mod tests {
-    use super::field;
+    use super::{field, local, now};
+
+    #[test]
+    fn days_and_times_go_together() {
+        let (today, tomorrow) = (local(now()), local(now() + 24 * 60 * 60));
+        assert_eq!((today.weekday + 1) % 7, tomorrow.weekday);
+        assert!(today.year >= 2024 && today.hour < 24 && today.minute < 60);
+    }
 
     #[test]
     fn fields_are_read_from_one_line_or_many() {

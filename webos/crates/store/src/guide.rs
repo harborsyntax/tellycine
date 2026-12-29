@@ -200,7 +200,9 @@ pub fn refresh(store: &mut Store, playlist: &Playlist, around: &Around) -> std::
         }
     };
     store.guide_imported(playlist.id, &name, &inputs, trimmed, around.now, &got).map_err(saving)?;
-    file.take().map(std::mem::forget);
+    if let Some(file) = file.take() {
+        std::mem::forget(file);
+    }
     if let Some(old) = known.file.filter(|old| *old != name) {
         let _ = fs::remove_file(around.folder.join(old));
     }

@@ -166,8 +166,9 @@ impl Store {
         Ok(Store(db))
     }
 
-    /// Makes these the playlists. One that was there already keeps its channels, unless it's a
-    /// different address or login now.
+    /// Makes these the playlists. One that was there already keeps its channels. If it has the same
+    /// name but a new address or login, as when a provider moves, it only keeps its favourites, and its
+    /// channels have to be read again.
     pub fn set_playlists(&mut self, playlists: &[file::Named]) -> Result<()> {
         let old = self.playlists()?;
         let change = self.0.transaction()?;
@@ -180,8 +181,21 @@ impl Store {
                     params![new.name, position, new.guides.join("\n"), same.id],
                 )?;
                 kept.push(same.id);
+                continue;
+            }
+            let (username, password) = new.login.clone().unzip();
+            let gone = |o: &Playlist| !playlists.iter().any(|n| n.address == o.address && n.login == o.login);
+            let moved = old.iter().find(|o| o.name == new.name && gone(o) && !kept.contains(&o.id));
+            if let Some(moved) = moved {
+                change.execute(
+                    "UPDATE playlists SET address = ?, username = ?, password = ?, position = ?, own_guides = ?,
+                     guides = '', refreshed = NULL WHERE id = ?",
+                    params![new.address, username, password, position, new.guides.join("\n"), moved.id],
+                )?;
+                change.execute("DELETE FROM channels WHERE playlist = ?", [moved.id])?;
+                change.execute("DELETE FROM categories WHERE playlist = ?", [moved.id])?;
+                kept.push(moved.id);
             } else {
-                let (username, password) = new.login.clone().unzip();
                 change.execute(
                     "INSERT INTO playlists (name, address, username, password, position, own_guides)
                      VALUES (?, ?, ?, ?, ?, ?)",
@@ -369,6 +383,23 @@ mod tests {
 
         store.refreshed(ids[1], &fetched(&["f"]), 8).unwrap();
         assert_eq!(names(&store), ["f"]);
+    }
+
+    #[test]
+    fn a_provider_that_moves_keeps_its_favourites() {
+        let mut store = Store::in_memory().unwrap();
+        store.set_playlists(&[named("One", "http://one"), named("Two", "http://two")]).unwrap();
+        store.refreshed(1, &fetched(&["a", "b"]), 7).unwrap();
+        store.refreshed(2, &fetched(&["c"]), 7).unwrap();
+        store.set_favourite(1, "a", "a", true).unwrap();
+        store.set_playlists(&[named("One", "http://elsewhere"), named("Two", "http://two")]).unwrap();
+        assert_eq!((names(&store), store.favourites().unwrap().len()), (vec!["c".to_owned()], 1));
+        let moved = &store.playlists().unwrap()[0];
+        assert_eq!((moved.id, moved.address.as_str(), moved.refreshed), (1, "http://elsewhere", None));
+        // Swapping names isn't moving.
+        store.set_playlists(&[named("Two", "http://elsewhere"), named("One", "http://two")]).unwrap();
+        let ids: Vec<i64> = store.playlists().unwrap().iter().map(|p| p.id).collect();
+        assert_eq!((ids, names(&store)), (vec![1, 2], vec!["c".to_owned()]));
     }
 
     #[test]

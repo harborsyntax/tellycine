@@ -1,6 +1,6 @@
 # Tellycine for LG webOS
 
-A native Live TV app for rooted LG TVs, in Rust. It plays channels and changes between them; the guide and channel list are next. See the [plan](PLAN.md).
+A native Live TV app for rooted LG TVs, in Rust. It plays channels, with a guide, a channel list, categories and favourites. See the [plan](PLAN.md).
 
 ## Playlists
 Until they can be added on the TV, playlists are named in `playlists.txt`, beside `deploy.sh` on the computer you install from. One a line, either way:
@@ -10,17 +10,29 @@ My provider = http://example.com/get.php?username=me&password=secret&type=m3u_pl
 Another = http://example.com:8080 me secret
 ```
 
-`deploy.sh` copies it to the TV each time. Git ignores it, and the app keeps addresses and logins out of its log. The app reads each playlist again when it's more than a day old. Without the file, `channels.txt` can list single channels (`name = address`), and without either there are two public test streams.
+The guide comes from the provider: from the login, or the link the playlist gives. To use another, add its link to the end of the line. Several work too:
+
+```
+My provider = http://example.com:8080 me secret http://example.com/guide.xml.gz
+```
+
+`deploy.sh` copies it to the TV each time. Git ignores it, and the app keeps addresses and logins out of its log. The app reads a playlist again when it's more than a day old, and a guide when it's more than 12 hours old, giving way to whatever's playing. Without the file, `channels.txt` can list single channels (`name = address`), and without either there are two public test streams.
 
 ## Remote
-| Key | Does |
-| --- | --- |
-| CH+/CH−, up and down | Next and previous channel |
-| Left and right | Previous and next category |
-| Numbers | Goes to that channel, after a pause or OK |
-| Blue | Back to the previous channel |
-| OK | Shows or hides the banner |
-| Back | Closes what's open. Twice more to leave |
+| Key | While watching | In the guide and channel list |
+| --- | --- | --- |
+| Up and down | Next and previous channel in the list you chose from | Moves, faster the longer it's held |
+| CH+ and CH− | The same | A page up or down |
+| Left | Channel list | Earlier programme, then categories |
+| Right | Guide | Later programme. From the channel list, the guide |
+| Guide | Guide | Back to the picture. From the channel list, the guide |
+| OK | Shows or hides the banner | Watches the channel, or says what's on later |
+| OK, held | Favourites | What's on, and favourites |
+| Numbers | Goes to that channel, after a pause or OK | The same |
+| Blue | Back to the previous channel | |
+| Back | Closes the banner, then opens the guide | Categories, then twice to leave. Closes the channel list |
+
+The pointer works too: it highlights, a click is OK, and the wheel goes up and down.
 
 ## Building
 On Linux (x86-64), with [rustup](https://rustup.rs) and CMake:
@@ -38,8 +50,8 @@ tools/build.sh   # out/tellycine.ipk
 | `crates/platform` | The window, OpenGL ES, the remote's keys and what the TV offers. The LG parts are only in builds for the TV. |
 | `crates/app` | The app. |
 | `crates/player` | Plays one channel: reads it on one thread, reconnecting when it drops, and feeds the TV's decoder on another. |
-| `crates/playlists` | Reads M3U and Xtream playlists, as the Android app does. |
-| `crates/store` | The SQLite database, and refreshing playlists into it. |
+| `crates/playlists` | Reads M3U and Xtream playlists and XMLTV guides, as the Android app does. |
+| `crates/store` | The SQLite database, and refreshing playlists and guides into it. |
 | `crates/stream` | HTTP, MPEG-TS, and reading what the video and sound are. `tests/data` holds short streams made with ffmpeg. |
 | `crates/ui` | Draws text and boxes. |
 | `ipk` | `appinfo.json`, icons and splash screen (made from `branding/` by `tools/icons.js`). |

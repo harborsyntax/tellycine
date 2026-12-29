@@ -1,10 +1,12 @@
 //! Collects a frame's text and boxes, and draws them together.
 
 use crate::atlas::{Atlas, Drawn, SIDE};
-use crate::fonts::{Fonts, Shape, Style};
+use crate::fonts::{Fonts, Shape, Style, Weight};
 use crate::{Colour, LAYOUT};
 use platform::gl::{self, Gl};
+use std::collections::HashMap;
 use std::ffi::{CStr, c_uint, c_void};
+use std::rc::Rc;
 
 const VERTEX: &CStr = c"
 attribute vec2 position; attribute vec2 texel; attribute vec4 colour;
@@ -16,6 +18,8 @@ precision highp float;
 varying vec2 v_texel; varying vec4 v_colour; uniform sampler2D atlas;
 void main() { gl_FragColor = v_colour * texture2D(atlas, v_texel).a; }";
 const FLOATS: usize = 8;
+/// How many texts are remembered before starting again.
+const TEXTS: usize = 4000;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Key {
@@ -23,15 +27,49 @@ enum Key {
     Letter(Shape, u32),
     /// A filled circle of this radius, for corners.
     Circle(i32),
+    /// A heart this wide.
+    Heart(i32),
+}
+
+/// A text's shapes, where each starts, and how wide it all is, in screen pixels.
+struct Line {
+    shapes: Vec<(Shape, f32)>,
+    width: f32,
+}
+
+/// Texts already worked out, by their size in quarters of a pixel: most are the same as in the last
+/// frame.
+#[derive(Default)]
+struct Texts {
+    lines: HashMap<(u32, Weight), HashMap<String, Rc<Line>>>,
+    /// Shortened to fit so many pixels.
+    short: HashMap<(u32, Weight, u32), HashMap<String, String>>,
+    count: usize,
 }
 
 pub struct Canvas {
     fonts: Fonts,
+    texts: Texts,
     atlas: Atlas<Key>,
     vertices: Vec<f32>,
     size: (f32, f32),
     /// Applied to everything drawn from here on, for fading.
     pub opacity: f32,
+    /// The part of the layout that's drawn on, for things that scroll. In screen pixels.
+    clip: Option<[f32; 4]>,
+}
+
+/// The part of an area that's inside another, and the part of the texture that goes there.
+fn cut(area: [f32; 4], texels: [f32; 4], clip: [f32; 4]) -> Option<([f32; 4], [f32; 4])> {
+    let ([x, y, w, h], [cx, cy, cw, ch]) = (area, clip);
+    let (left, top) = (x.max(cx), y.max(cy));
+    let (width, height) = ((x + w).min(cx + cw) - left, (y + h).min(cy + ch) - top);
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let [u, v, uw, vh] = texels;
+    let part = [u + uw * (left - x) / w, v + vh * (top - y) / h, uw * width / w, vh * height / h];
+    Some(([left, top, width, height], part))
 }
 
 fn shader(gl: &Gl, kind: c_uint, source: &CStr) -> Result<c_uint, String> {
@@ -58,6 +96,24 @@ fn circle(radius: i32) -> Drawn {
     let pixel = |i: usize| {
         let from_edge = radius as f32 - distance(i % side).hypot(distance(i / side));
         ((from_edge + 0.5).clamp(0.0, 1.0) * 255.0) as u8
+    };
+    Drawn { width: side, height: side, left: 0, top: 0, pixels: (0..side * side).map(pixel).collect() }
+}
+
+/// A heart from its usual equation, with the edges smoothed.
+fn heart(side: i32) -> Drawn {
+    let side = side as usize;
+    let inside = |x: f32, y: f32| {
+        let (x, y) = (x * 2.4 - 1.2, 1.22 - y * 2.4);
+        let round = x * x + y * y - 1.0;
+        round * round * round - x * x * y * y * y <= 0.0
+    };
+    let pixel = |i: usize| {
+        let covered = (0..16).filter(|part| {
+            let within = |place: usize, part: usize| (place as f32 + (part as f32 + 0.5) / 4.0) / side as f32;
+            inside(within(i % side, part % 4), within(i / side, part / 4))
+        });
+        (covered.count() * 255 / 16) as u8
     };
     Drawn { width: side, height: side, left: 0, top: 0, pixels: (0..side * side).map(pixel).collect() }
 }
@@ -106,7 +162,8 @@ impl Canvas {
             (gl.tex_image_2d)(gl::TEXTURE_2D, 0, alpha as i32, side, side, 0, alpha, bytes, std::ptr::null());
             (gl.blend_func)(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
         }
-        Ok(Canvas { fonts, atlas: Atlas::new(), vertices: Vec::new(), size: LAYOUT, opacity: 1.0 })
+        let texts = Texts::default();
+        Ok(Canvas { fonts, texts, atlas: Atlas::new(), vertices: Vec::new(), size: LAYOUT, opacity: 1.0, clip: None })
     }
 
     /// Starts a frame for a window of this size.
@@ -114,6 +171,12 @@ impl Canvas {
         self.size = (width as f32, height as f32);
         self.vertices.clear();
         self.opacity = 1.0;
+        self.clip = None;
+    }
+
+    /// Keeps to this area from here on, or to nothing in particular.
+    pub fn clip(&mut self, area: Option<[f32; 4]>) {
+        self.clip = area.map(|area| self.place(area));
     }
 
     /// Screen pixels to each of the layout's, by height: what letters are drawn at.
@@ -122,7 +185,14 @@ impl Canvas {
     }
 
     /// A box in screen pixels. The colours are for its top and bottom.
-    fn quad(&mut self, [x, y, w, h]: [f32; 4], texels: [f32; 4], top: Colour, bottom: Colour) {
+    fn quad(&mut self, area: [f32; 4], texels: [f32; 4], top: Colour, bottom: Colour) {
+        let ([x, y, w, h], texels) = match self.clip {
+            None => (area, texels),
+            Some(clip) => match cut(area, texels, clip) {
+                Some(rest) => rest,
+                None => return,
+            },
+        };
         let [u, v, uw, vh] = texels.map(|t| t / SIDE as f32);
         for (cx, cy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
             let (px, py) = ((x + w * cx) / self.size.0 * 2.0 - 1.0, 1.0 - (y + h * cy) / self.size.1 * 2.0);
@@ -169,32 +239,58 @@ impl Canvas {
         }
     }
 
+    /// A heart that fills a square of this size.
+    pub fn heart(&mut self, x: f32, y: f32, size: f32, colour: Colour) {
+        let [x, y, ..] = self.place([x, y, 0.0, 0.0]);
+        let side = (size * self.scale()).round().max(1.0);
+        if let Some(place) = self.atlas.get(Key::Heart(side as i32), || Some(heart(side as i32))) {
+            self.quad([x, y, side, side], [place.x as f32, place.y as f32, side, side], colour, colour);
+        }
+    }
+
+    /// The size letters are drawn at, in quarters of a pixel.
+    fn quarters(&self, style: Style) -> u32 {
+        (style.size * self.scale() * 4.0).round() as u32
+    }
+
+    fn line(&mut self, style: Style, text: &str) -> Rc<Line> {
+        let quarters = self.quarters(style);
+        if let Some(line) = self.texts.lines.get(&(quarters, style.weight)).and_then(|lines| lines.get(text)) {
+            return line.clone();
+        }
+        if self.texts.count > TEXTS {
+            self.texts = Texts::default();
+        }
+        let (shapes, width) = self.fonts.lay_out(text, style.weight, quarters as f32 / 4.0);
+        let line = Rc::new(Line { shapes, width });
+        self.texts.count += 1;
+        self.texts.lines.entry((quarters, style.weight)).or_default().insert(text.to_owned(), line.clone());
+        line
+    }
+
     /// How wide a text is, in the layout's pixels.
     pub fn width(&mut self, style: Style, text: &str) -> f32 {
-        self.fonts.lay_out(text, style.weight, style.size).1
+        self.line(style, text).width / self.scale()
     }
 
     /// Writes a text and gives its width. `y` is the line the letters stand on.
     pub fn text(&mut self, x: f32, y: f32, style: Style, colour: Colour, text: &str) -> f32 {
-        let quarters = (style.size * self.scale() * 4.0).round() as u32;
-        let size = quarters as f32 / 4.0;
-        let (shapes, width) = self.fonts.lay_out(text, style.weight, size);
-        let [left, line, ..] = self.place([x, y, 0.0, 0.0]);
-        for (shape, at) in shapes {
+        let (line, quarters) = (self.line(style, text), self.quarters(style));
+        let [left, foot, ..] = self.place([x, y, 0.0, 0.0]);
+        for (shape, at) in &line.shapes {
             let fonts = &self.fonts;
-            let Some(place) = self.atlas.get(Key::Letter(shape, quarters), || letter(fonts, shape, size)) else {
-                continue;
-            };
+            let draw = || letter(fonts, *shape, quarters as f32 / 4.0);
+            let Some(place) = self.atlas.get(Key::Letter(*shape, quarters), draw) else { continue };
             let to = [
                 (left + at).round() + place.left as f32,
-                line + place.top as f32,
+                foot + place.top as f32,
                 place.width as f32,
                 place.height as f32,
             ];
             let from = [place.x, place.y, place.width, place.height].map(|n| n as f32);
             self.quad(to, from, colour, colour);
         }
-        width / self.scale()
+        line.width / self.scale()
     }
 
     /// Writes a text that ends at `x`.
@@ -208,10 +304,57 @@ impl Canvas {
         if self.width(style, text) <= most {
             return text.to_owned();
         }
-        let ends: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
-        let short = |end: usize| format!("{}…", text[..end].trim_end());
-        let fits = ends.partition_point(|end| self.width(style, &short(*end)) <= most);
-        short(ends[fits.saturating_sub(1)])
+        let key = (self.quarters(style), style.weight, most.max(0.0) as u32);
+        if let Some(short) = self.texts.short.get(&key).and_then(|short| short.get(text)) {
+            return short.clone();
+        }
+        let (whole, scale) = (self.line(style, text), self.scale());
+        // Where to cut it, near enough, from where each letter is; then exactly.
+        let room = (most - self.width(style, "…")) * scale;
+        let fits = whole.shapes.partition_point(|(_, at)| *at <= room).min(text.chars().count());
+        let cut = |letters: usize| text.char_indices().nth(letters).map_or(text, |(end, _)| &text[..end]).trim_end();
+        let mut letters = fits;
+        let mut lay_out = |text: &str| {
+            let quarters = key.0 as f32 / 4.0;
+            self.fonts.lay_out(text, style.weight, quarters).1
+        };
+        while letters > 0 && lay_out(&format!("{}…", cut(letters))) > most * scale {
+            letters -= 1;
+        }
+        let short = format!("{}…", cut(letters));
+        self.texts.count += 1;
+        self.texts.short.entry(key).or_default().insert(text.to_owned(), short.clone());
+        short
+    }
+
+    /// Splits a text into lines that fit, the last of them shortened if there's more.
+    pub fn wrap(&mut self, style: Style, text: &str, most: f32, lines: usize) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let mut rest = text.split_whitespace().peekable();
+        while rest.peek().is_some() && out.len() < lines {
+            if out.len() + 1 == lines {
+                let last = rest.collect::<Vec<_>>().join(" ");
+                out.push(self.shorten(style, &last, most));
+                break;
+            }
+            let (mut line, mut width) = (String::new(), 0.0);
+            let space = self.width(style, " ");
+            while let Some(word) = rest.peek() {
+                let word_width = self.width(style, word);
+                if !line.is_empty() && width + space + word_width > most {
+                    break;
+                }
+                if !line.is_empty() {
+                    line.push(' ');
+                    width += space;
+                }
+                line += word;
+                width += word_width;
+                rest.next();
+            }
+            out.push(self.shorten(style, &line, most));
+        }
+        out
     }
 
     /// Clears the window to transparent and draws the frame. True if it has to be drawn again, which
@@ -252,5 +395,29 @@ impl Canvas {
             self.atlas = Atlas::new();
         }
         full
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn what_is_outside_the_clip_is_cut_off() {
+        let (letter, clip) = ([10.0, 10.0, 20.0, 10.0], [20.0, 0.0, 100.0, 100.0]);
+        assert_eq!(
+            cut(letter, [100.0, 50.0, 20.0, 10.0], clip),
+            Some(([20.0, 10.0, 10.0, 10.0], [110.0, 50.0, 10.0, 10.0]))
+        );
+        assert_eq!(cut([30.0, 10.0, 5.0, 5.0], [0.0; 4], clip), Some(([30.0, 10.0, 5.0, 5.0], [0.0; 4])));
+        assert_eq!(cut([0.0, 0.0, 20.0, 5.0], [0.0; 4], clip), None);
+    }
+
+    #[test]
+    fn a_heart_has_a_notch_and_a_point() {
+        let heart = heart(24);
+        let at = |x: usize, y: usize| heart.pixels[y * 24 + x];
+        assert_eq!((at(12, 0), at(7, 3), at(17, 3), at(12, 12)), (0, 255, 255, 255));
+        assert!(at(12, 21) > 0 && at(2, 21) == 0 && at(21, 21) == 0);
     }
 }

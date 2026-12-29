@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Installs a test build on a rooted TV, opens it and shows its log. Runs on any computer that reaches
-# the TV, including Windows with Git Bash: deploy.sh <TV's address> <commit> <sha256> [tour|public]
-# With "tour", the app changes channel by itself in different ways and times them. "public" does that
-# with public test streams, leaving your playlists alone.
+# the TV, including Windows with Git Bash: deploy.sh <TV's address> <commit> <sha256> [tour|"guide tour"|public]
+# With "tour", the app changes channel by itself in different ways and times them. "guide tour" goes
+# through the channel list and guide. "public" is a tour of public test streams, leaving your playlists
+# alone.
 # tools/publish-test-build.sh prints the commit and checksum. If there's a playlists.txt beside it, that
-# goes to the TV too, one playlist a line: "name = M3U link" or "name = server username password".
+# goes to the TV too, one playlist a line: "name = M3U link" or "name = server username password", either
+# with links to guides after it if the provider's own isn't the one to use.
 # Without one, channels.txt can list single channels: "name = address". Keep both out of git, as they
 # hold logins.
 set -euo pipefail
