@@ -29,6 +29,7 @@ pub struct Play {
     asked: Instant,
     pub playing: bool,
     pub status: String,
+    picture: Option<(i32, i32)>,
     seen: Vec<String>,
 }
 
@@ -64,6 +65,7 @@ impl Play {
             asked: Instant::now(),
             playing: false,
             status: String::new(),
+            picture: None,
             seen: Vec::new(),
         };
         play.place(window, (1920, 1080));
@@ -113,6 +115,7 @@ impl Play {
         let Some(index) = self.wanted.take() else { return };
         self.current = index;
         self.seen.clear();
+        self.picture = None;
         match self.player.load(&channels[index].address, &self.video.id()) {
             Ok(()) => self.state = State::Loading,
             Err(e) => self.failed(&hide(&e, &channels[index])),
@@ -193,12 +196,13 @@ impl Play {
                 let picture = (side("width"), side("height"));
                 if picture.0 > 0 && picture.1 > 0 {
                     self.place(window, picture);
-                    self.status = format!("{}x{}, {}", picture.0, picture.1, self.status);
+                    self.picture = Some(picture);
                 }
             }
             "playing" if !self.playing => {
                 self.playing = true;
-                self.status = format!("Playing after {after} ms");
+                let size = self.picture.map(|(w, h)| format!(", {w}x{h}")).unwrap_or_default();
+                self.status = format!("Playing after {after} ms{size}");
             }
             "error" => {
                 let why = hide(&value.to_string(), &channels[self.current]);

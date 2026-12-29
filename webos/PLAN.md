@@ -2,14 +2,16 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** milestone 0 runs on the GX. Still to check: every key on the remote, and how smoothly it draws.
+**Status:** milestone 0 is done. Milestone 1 has started: LG's own player (B) opens a public test stream on the GX and reports it playing. Next are real channels, then our own reader (A).
 
 **The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
 
 **Found on the GX so far:**
 - **Rust works** on its Linux 4.4, so C++ stays a small shim.
 - **The first frame is up in 0.24 to 0.36 seconds** from the program starting.
-- **Graphics:** Mali-G51, OpenGL ES 3.2, on a 4K panel that reports 120 Hz.
+- **Graphics:** Mali-G51, OpenGL ES 3.2, on a 4K panel that reports 120 Hz. The drawing test ran at 60 frames a second with none missed, with nothing playing.
+- **The remote:** arrows, OK, Back, numbers, CH+/CH−, Guide, the colours, Play and Pause all reach the app. Home stays the TV's.
+- **LG's own player works from the app** with only a video window's name and the address. It reports the picture's size, shape, frame rate and formats.
 - **LG's player library loads inside the app's sandbox**, with everything we need except changing the sound format while playing. Changing to a channel with a different sound format means reloading the player.
 - **The window isn't always 1920×1080.** This TV runs ScreenShrink, which hides damaged edges of the panel by shrinking the picture, and apps get a 1884×1060 window. The layout stretches to the window, and video has to stay inside it too.
 
@@ -133,7 +135,7 @@ Builds are made in the cloud and installed from a PC on the same network as the 
 2. `tools/publish-test-build.sh` puts it on the `webos-builds` branch, which only ever holds the latest one.
 3. `tools/deploy.sh`, run on the PC, downloads it, checks it, installs it over SSH, opens it and shows its log.
 
-Test channel addresses stay in a file on the PC or TV that git ignores: they contain logins.
+Test channel addresses go in `channels.txt` beside `deploy.sh` on the PC, one `name = address` a line. Git ignores it, as addresses contain logins, and the app keeps them out of its log. Without the file it plays two public test streams.
 
 ## Effects on the Android app
 
