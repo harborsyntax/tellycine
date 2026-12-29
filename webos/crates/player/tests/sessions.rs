@@ -55,7 +55,7 @@ impl Decoder for Pretend {
     fn feed(&mut self, kind: Kind, time: i64, _: &[u8]) -> Fed {
         // Full every third time, so everything has to be offered again.
         self.offers += 1;
-        if self.offers % 3 == 0 {
+        if self.offers.is_multiple_of(3) {
             return Fed::Full;
         }
         self.did.lock().unwrap().push(Did::Feed(kind, time));
