@@ -2,9 +2,16 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** milestone 0 is built and waiting for its first run on the GX.
+**Status:** milestone 0 runs on the GX. Still to check: every key on the remote, and how smoothly it draws.
 
 **The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
+
+**Found on the GX so far:**
+- **Rust works** on its Linux 4.4, so C++ stays a small shim.
+- **The first frame is up in 0.24 to 0.36 seconds** from the program starting.
+- **Graphics:** Mali-G51, OpenGL ES 3.2, on a 4K panel that reports 120 Hz.
+- **LG's player library loads inside the app's sandbox**, with everything we need except changing the sound format while playing. Changing to a channel with a different sound format means reloading the player.
+- **The window isn't always 1920×1080.** This TV runs ScreenShrink, which hides damaged edges of the panel by shrinking the picture, and apps get a 1884×1060 window. The layout stretches to the window, and video has to stay inside it too.
 
 ## Decisions
 
@@ -28,7 +35,7 @@ Speed doesn't separate them. The TV's hardware decodes the video either way, and
 
 C++ is still needed in one place: LG's player is a C++ class with no C interface. A shim of a few hundred lines wraps it. It looks its functions up when the app starts, because their names differ between webOS versions.
 
-**What would change this:** Rust's documentation gives Linux 4.15 and glibc 2.27 as the minimum for this ARM target. The GX has glibc 2.28 but Linux 4.4. Płyń uses the same target and runs, so it should work, but it's the first thing to check on the GX. If it fails, the fallback is C++ with the same design.
+**Checked on the GX:** Rust's documentation asks for Linux 4.15 and glibc 2.27 for this ARM target. The GX has glibc 2.28 but only Linux 4.4, and a Rust program runs there all the same. If a later problem comes from that, the fallback is C++ with the same design.
 
 **Not chosen:** a web app (what most LG apps are; slower, and little control over the stream), or reusing the Kotlin code (there's no Java runtime on the TV, and Kotlin/Native doesn't fit its 32-bit ARM variant).
 
@@ -120,10 +127,11 @@ Each one ends with something to try on the TV. The riskiest parts come first.
 
 ## Testing on the TV
 
-A cloud session can't reach a TV on your home network. Two ways round it:
+Builds are made in the cloud and installed from a PC on the same network as the TV:
 
-1. **Connect your PC to the session** through Remote Control in the Claude desktop app. Builds are then installed on the TV from your PC over SSH, and logs and timings come straight back. Best for milestones 0 to 2, which need many short tries.
-2. **You run a script** (`webos/tools/deploy.sh`) that installs the build, starts it and saves a log to send back.
+1. `tools/build.sh` builds and packs the app.
+2. `tools/publish-test-build.sh` puts it on the `webos-builds` branch, which only ever holds the latest one.
+3. `tools/deploy.sh`, run on the PC, downloads it, checks it, installs it over SSH, opens it and shows its log.
 
 Test channel addresses stay in a file on the PC or TV that git ignores: they contain logins.
 
@@ -138,7 +146,7 @@ Test channel addresses stay in a file on the PC or TV that git ignores: they con
 | Risk | What we do about it |
 | --- | --- |
 | LG's player library is undocumented and varies by webOS version | Milestone 1 comes before any interface work |
-| Rust asks for a newer Linux than the GX has (4.15, against 4.4) | First check in milestone 0; C++ is the fallback |
+| Rust asks for a newer Linux than the GX has (4.15, against 4.4) | It runs so far. Watch for it in threads and networking; C++ is the fallback |
 | Channel changes are slow when formats differ | Measure in milestone 1; keep the player open where formats match |
 | An LG update could remove root | Keep automatic updates off. LG has patched the known methods in current webOS 5 firmware |
 | Licences: Płyń is GPL-3.0, Kodi GPL-2.0 or later, SS4S LGPL-3.0, and Tellycine has no licence file | Learn from them, copy no code |
