@@ -2,12 +2,12 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** milestone 0 is done. Milestone 1 has started: LG's own player (B) opens a public test stream on the GX and reports it playing. Next are real channels, then our own reader (A).
+**Status:** milestone 0 is done. In milestone 1, both ways of playing work on the GX with real SD, HD and 4K HDR channels. Still to do: judge them by eye and ear, try interlaced channels and MPEG Layer II sound, and choose.
 
 **The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
 
 **Found on the GX so far:**
-- **Rust works** on its Linux 4.4, so C++ stays a small shim.
+- **Rust works** on its Linux 4.4, including threads and networking.
 - **The first frame is up in 0.24 to 0.36 seconds** from the program starting.
 - **Graphics:** Mali-G51, OpenGL ES 3.2, on a 4K panel that reports 120 Hz. The drawing test ran at 60 frames a second with none missed, with nothing playing.
 - **The remote:** arrows, OK, Back, numbers, CH+/CH−, Guide, the colours, Play and Pause all reach the app. Home stays the TV's.
@@ -19,7 +19,7 @@ A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5
 
 | Question | Decision | Why |
 | --- | --- | --- |
-| Language | **Rust**, with a small C++ shim for LG's player | See below |
+| Language | **Rust** | See below |
 | Video | The TV's hardware decoder, through LG's Starfish player library, fed by our own stream reader | Control over channel changes, buffering and headers |
 | Interface | OpenGL ES, drawn by us at 1080p over the video | No browser, no toolkit start-up; 60 fps is realistic |
 | Window and remote | webOS build of SDL2 | Handles LG's window, video hole and remote keys |
@@ -35,7 +35,7 @@ Speed doesn't separate them. The TV's hardware decodes the video either way, and
 - **Threads.** Network, stream reading, guide import and drawing all run at once. Rust catches most data-sharing mistakes when compiling.
 - **One tool** builds, tests and fetches libraries, on a PC and for the TV.
 
-C++ is still needed in one place: LG's player is a C++ class with no C interface. A shim of a few hundred lines wraps it. It looks its functions up when the app starts, because their names differ between webOS versions.
+LG's player is a C++ class with no C interface, but no C++ was needed: Rust looks its functions up by their C++ names and calls them directly. Other webOS versions may name them differently, or return text differently, so each needs checking.
 
 **Checked on the GX:** Rust's documentation asks for Linux 4.15 and glibc 2.27 for this ARM target. The GX has glibc 2.28 but only Linux 4.4, and a Rust program runs there all the same. If a later problem comes from that, the fallback is C++ with the same design.
 
@@ -77,6 +77,20 @@ There are two ways to play a stream on webOS 5, and both go to the same hardware
 | For | Fast changes, our own buffering and reconnects, user agent and referrer, full stats | Far less code |
 | Against | More to write | Little control. One test on webOS 4.5 took about 1.2 seconds from load to playing |
 
+**Measured on the GX** with three real channels (960×540 HEVC, 1080p H.264 and 4K HEVC HDR10 with Dolby Atmos, all 50 pictures a second), changing from one to the next:
+
+| | SD | HD | 4K |
+| --- | --- | --- | --- |
+| A: until the first picture is shown | 1.0 s | 1.0 to 1.4 s | 1.2 s |
+| A: of which the decoder | 0.6 s | 0.6 s | 0.6 s |
+| B: until LG's player says it's playing | 1.0 s | 1.2 s | 1.6 s |
+
+- **The two aren't measured alike.** In A, the decoder says it's playing about half a second before the first picture. B may do the same, and doesn't report its first picture. A's figures are to the nearest 0.2 seconds, as that's how often the decoder reports.
+- **In A, the provider takes 0.3 to 0.5 seconds**, for a redirect and then the stream.
+- **The first channel after opening the app takes longer** (1.4 to 3.1 seconds in A), partly while LG's library loads. Loading it while connecting, using the channel's format from last time, should hide most of that.
+- **The provider sends 40 to 50 seconds of video at once**, so both ways start that far behind live. A can choose where in it to start; B can't. The app holds at most 24 MB of it.
+- **The decoder's 0.6 seconds could be 0.2.** Its low-latency setting (`contentsType` `WEBRTC`) shows a picture that soon, but doesn't keep time: it plays as fast as it's fed. The app would have to feed it at the right speed. Low delay mode, smaller buffers, not pausing at the decode time and leaving out the sound made no difference.
+
 **Recommendation: A.** Milestone 1 tries both on the GX with real channels, so the choice rests on measurements. B stays as the fallback.
 
 Formats to handle in A:
@@ -104,7 +118,7 @@ webos/
     stream/            HTTP, MPEG-TS, HLS, buffering
     player/            channel changes, reconnects, timings
     ui/                drawing, text, focus, screens
-    platform/          window, remote, Starfish and its C++ shim; on a PC, just a window
+    platform/          window, remote, Starfish and LG's own player; on a PC, just a window
     app/
   ipk/                 appinfo.json, icons
   tools/               set-up, deploy, logs
@@ -148,7 +162,7 @@ Test channel addresses go in `channels.txt` beside `deploy.sh` on the PC, one `n
 | Risk | What we do about it |
 | --- | --- |
 | LG's player library is undocumented and varies by webOS version | Milestone 1 comes before any interface work |
-| Rust asks for a newer Linux than the GX has (4.15, against 4.4) | It runs so far. Watch for it in threads and networking; C++ is the fallback |
+| Rust asks for a newer Linux than the GX has (4.15, against 4.4) | It runs, including threads and networking. C++ is the fallback |
 | Channel changes are slow when formats differ | Measure in milestone 1; keep the player open where formats match |
 | An LG update could remove root | Keep automatic updates off. LG has patched the known methods in current webOS 5 firmware |
 | Licences: Płyń is GPL-3.0, Kodi GPL-2.0 or later, SS4S LGPL-3.0, and Tellycine has no licence file | Learn from them, copy no code |
