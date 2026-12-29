@@ -2,7 +2,7 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** milestones 0 and 1 are done. We play channels with our own stream reader and LG's Starfish decoder (A). Next is milestone 2.
+**Status:** milestones 0 and 1 are done. Milestone 2 is built and timed with a few test channels; still to do are trying it with full playlists, a long run and the return from the background.
 
 **The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
 
@@ -45,19 +45,22 @@ LG's player is a C++ class with no C interface, but no C++ was needed: Rust look
 
 These are targets to measure against on the GX, not promises:
 
-| Action | Target |
-| --- | --- |
-| Press a key → something changes on screen | 50 ms |
-| CH+ → the new channel's name, number and programme | 50 ms |
-| CH+ → picture | Under 1 second on a typical HD channel |
-| Open the app → picture on the last channel | 2 seconds |
-| Return to the app when it's still in memory | 0.5 seconds |
-| Guide scrolling | 60 fps, no dropped frames |
+| Action | Target | Measured on the GX |
+| --- | --- | --- |
+| Press a key → something changes on screen | 50 ms | 2 to 12 ms to draw it, 25 ms at worst, plus the screen's own delay |
+| CH+ → the new channel's name, number and programme | 50 ms | The same, without the programme until there's a guide |
+| CH+ → picture | Under 1 second on a typical HD channel | 0.83 to 0.94 s for 9 of 12 changes. The others took 1.0 to 1.5 s |
+| Open the app → picture on the last channel | 2 seconds | 1.6 s, with four channels |
+| Return to the app when it's still in memory | 0.5 seconds | Not yet. The decoder alone takes nearly that long, so expect about 0.9 s |
+| Guide scrolling | 60 fps, no dropped frames | Milestone 3 |
+
+The app used 90 MB while playing. When the connection was cut on purpose, it was back after 2.4 seconds and the picture never stopped.
 
 How:
 
 - **The banner never waits for the stream.** Channels and what's on now and next are held in memory, so the banner appears immediately and the picture follows.
 - **Quick presses don't open every channel.** Holding CH+ moves the banner; the stream opens once you pause.
+- **A dropped connection doesn't show** while there's video waiting. The app connects again and carries on from the same picture.
 - **The player stays open between channels** where the formats allow, instead of being torn down and rebuilt. Kodi has to reload it on webOS 5 when the sound format changes, so that case will be slower.
 - **Playback starts on the first complete picture** with a small buffer that grows while you watch.
 - **Nothing is drawn when nothing changes.** Full-screen TV uses almost no processor time.
@@ -94,7 +97,7 @@ No pictures were dropped. B took 1.0 to 1.6 seconds to say it was playing, on an
 - **The provider sends 10 to 45 seconds of video at once**, so playback starts that far behind live. We can choose where in it to start. The app holds at most 24 MB of it.
 - **The decoder's half second is LG's.** Its low-latency setting (`contentsType` `WEBRTC`) shows a picture in 0.2 seconds, but plays as fast as it's fed. Pacing it ourselves would save about 0.3 seconds and risk uneven motion, so it's left as a later experiment.
 - **Settings that made no difference:** `lowDelayMode`, smaller buffers, `pauseAtDecodeTime` off, no sound, `showPrerollFrame`, `videoRenderQueueThreshold`, `useCurrentTimeWithSystemClock`, `forcedPrerollOnPause` and `timeStampMode`.
-- **Not tested on the TV:** interlaced channels, as there were none to try. **Not supported yet:** MPEG Layer II sound, which plays silently, and HLS, which goes to LG's player (B) by itself.
+- **Not tested on the TV:** interlaced channels, as there were none to try. **Not supported yet:** MPEG Layer II sound, which plays silently with "No sound" in the banner, joined-up Arabic writing, and HLS, which goes to LG's player (B) by itself.
 - **Closing the app makes the TV fall back to its last input.** A device there can wake and take the screen again, a few seconds after the app is reopened. The app waits in the background and carries on when it's back in front.
 
 ## First version
