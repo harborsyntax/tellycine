@@ -6,6 +6,7 @@ mod draw;
 mod frames;
 mod log;
 mod play;
+mod tour;
 
 use channels::Channel;
 use draw::{Colour, Draw};
@@ -16,6 +17,7 @@ use platform::window::{Event, Window, key_name};
 use play::Play;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
+use tour::Tour;
 
 const ID: &str = "app.tellycine.webos";
 const SIZE: (i32, i32) = (1920, 1080);
@@ -84,7 +86,10 @@ fn run(started: Instant) -> Result<(), String> {
     if let Some(play) = &mut play {
         play.start(channel, &channels);
     }
-    let result = watch(&window, &mut draw, &channels, &mut channel, &mut play);
+    // The TV passes what the app was launched with as JSON.
+    let tour =
+        std::env::args().skip(1).any(|a| a.contains("\"tour\"")).then(|| Tour::new(channels.len(), Instant::now()));
+    let result = watch(&window, &mut draw, &channels, &mut channel, &mut play, tour);
     if let Some(play) = play {
         play.finish(&window);
     }
@@ -97,6 +102,7 @@ fn watch(
     channels: &[Channel],
     channel: &mut usize,
     play: &mut Option<Play>,
+    mut tour: Option<Tour>,
 ) -> Result<(), String> {
     let mut last_back: Option<Instant> = None;
     let mut test: Option<Test> = None;
@@ -110,6 +116,23 @@ fn watch(
     loop {
         if let Some(play) = play {
             changed |= play.update(window, channels);
+        }
+        if let (Some(running), Some(play), false) = (&mut tour, &mut *play, away) {
+            match running.step(Instant::now(), play.playing, &play.status) {
+                Some(Some(next)) => {
+                    *channel = next;
+                    changed = true;
+                    play.start(next, channels);
+                }
+                Some(None) => {
+                    for (channel, result) in running.results() {
+                        log!("tour: channel {} {}: {result}", channel + 1, channels[*channel].name);
+                    }
+                    log!("tour finished, {:?} MB used", device::memory_used());
+                    tour = None;
+                }
+                None => {}
+            }
         }
         if changed || test.is_some() {
             if panel {
@@ -185,12 +208,22 @@ fn watch(
                             test = Some(Test { started: now, last: now, frames: Frames::default() });
                         }
                         Key::Green => panel = !panel,
+                        Key::Blue if play.is_some() => {
+                            let new = Tour::new(count, Instant::now());
+                            *channel = new.first();
+                            if let Some(play) = play {
+                                play.start(*channel, channels);
+                            }
+                            tour = Some(new);
+                        }
                         _ if next.is_none() => log!("key: {key:?}, code {scancode} {}", key_name(scancode)),
                         _ => {}
                     }
                     if let (Some(next), Some(play), false) = (next, &mut *play, repeat) {
                         *channel = next;
                         play.start(next, channels);
+                        // Someone has taken over.
+                        tour = None;
                     }
                 }
                 Event::Redraw => {
@@ -232,6 +265,6 @@ fn paint(draw: &mut Draw, channel: usize, name: &str, status: &str, result: &str
         970.0,
         2.0,
         FAINT,
-        "CH up/down: change channel   OK: drawing test   Green: hide this   Back twice: close",
+        "CH up/down: change channel   OK: drawing test   Green: hide this   Blue: play each   Back twice: close",
     );
 }

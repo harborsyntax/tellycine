@@ -29,7 +29,7 @@ pub struct Play {
     asked: Instant,
     pub playing: bool,
     pub status: String,
-    picture: Option<(i32, i32)>,
+    picture: Option<String>,
     seen: Vec<String>,
 }
 
@@ -196,13 +196,20 @@ impl Play {
                 let picture = (side("width"), side("height"));
                 if picture.0 > 0 && picture.1 > 0 {
                     self.place(window, picture);
-                    self.picture = Some(picture);
+                    self.picture = Some(format!(
+                        "{}x{} {} {} fps {}",
+                        picture.0,
+                        picture.1,
+                        value["scanType"].as_str().unwrap_or("?"),
+                        value["frameRate"],
+                        value["codec"].as_str().unwrap_or("?")
+                    ));
                 }
             }
             "playing" if !self.playing => {
                 self.playing = true;
-                let size = self.picture.map(|(w, h)| format!(", {w}x{h}")).unwrap_or_default();
-                self.status = format!("Playing after {after} ms{size}");
+                let picture = self.picture.as_deref().unwrap_or("no picture details");
+                self.status = format!("Playing after {after} ms, {picture}");
             }
             "error" => {
                 let why = hide(&value.to_string(), &channels[self.current]);

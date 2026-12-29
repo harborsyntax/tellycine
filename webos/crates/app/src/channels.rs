@@ -21,7 +21,8 @@ fn read(text: &str) -> Vec<Channel> {
         .filter(|line| !line.starts_with('#'))
         .filter_map(|line| line.split_once('='))
         .map(|(name, address)| Channel { name: name.trim().to_owned(), address: address.trim().to_owned() })
-        .filter(|c| !c.name.is_empty() && c.address.contains("://"))
+        // Names are logged, so one that's really an address is left out.
+        .filter(|c| !c.name.is_empty() && !c.name.contains("://") && c.address.contains("://"))
         .collect()
 }
 
@@ -60,7 +61,7 @@ mod tests {
     #[test]
     fn a_file_from_notepad_is_read() {
         let channels = read(
-            "\u{feff}# notes = ignored\r\n\r\nOne HD = http://tv.example/live/a/b/1.ts?x=1\r\nno address\r\n = http://x\r\n",
+            "\u{feff}# notes = ignored\r\n\r\nOne HD = http://tv.example/live/a/b/1.ts?x=1\r\nno address\r\n = http://x\r\nhttp://tv.example/a/b/1.ts?u = http://x\r\n",
         );
         assert_eq!(channels.len(), 1);
         assert_eq!(channels[0].name, "One HD");
