@@ -1,7 +1,10 @@
-//! What the app remembers: playlists, their channels, and where you left off. In SQLite, so a
-//! refresh that fails or is cut short leaves the last good one in place.
+//! What the app remembers: playlists, their channels, your favourites, and where you left off. In
+//! SQLite, so a refresh that fails or is cut short leaves the last good one in place. Guides are kept
+//! in files of their own: see `guide`.
 
 pub mod file;
+pub mod guide;
+pub mod pace;
 pub mod refresh;
 
 use playlists::xtream::Login;
@@ -12,7 +15,8 @@ use std::path::Path;
 use stream::http::Source;
 
 /// Added to only at the end: each is run once, in order.
-const VERSIONS: [&str; 1] = ["
+const VERSIONS: [&str; 2] = [
+    "
     CREATE TABLE playlists (
         id INTEGER PRIMARY KEY,
         name TEXT NOT NULL,
@@ -48,7 +52,34 @@ const VERSIONS: [&str; 1] = ["
         PRIMARY KEY (playlist, position)
     ) WITHOUT ROWID;
     CREATE TABLE settings (name TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
-"];
+",
+    "
+    ALTER TABLE playlists ADD COLUMN own_guides TEXT NOT NULL DEFAULT '';
+    -- Which file each playlist's guide is in, what it was made from, whether later programmes were
+    -- left out of it, and when it was last known to be up to date.
+    CREATE TABLE guides (
+        playlist INTEGER PRIMARY KEY REFERENCES playlists ON DELETE CASCADE,
+        file TEXT NOT NULL,
+        inputs TEXT,
+        trimmed INTEGER NOT NULL DEFAULT 0,
+        checked INTEGER
+    );
+    CREATE TABLE guide_sources (
+        playlist INTEGER NOT NULL REFERENCES guides ON DELETE CASCADE,
+        address TEXT NOT NULL,
+        etag TEXT,
+        modified TEXT,
+        hash TEXT NOT NULL,
+        PRIMARY KEY (playlist, address)
+    ) WITHOUT ROWID;
+    CREATE TABLE favourites (
+        playlist INTEGER NOT NULL REFERENCES playlists ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        name TEXT NOT NULL,
+        PRIMARY KEY (playlist, id)
+    ) WITHOUT ROWID;
+",
+];
 
 #[derive(Clone, PartialEq)]
 pub struct Playlist {
@@ -59,6 +90,8 @@ pub struct Playlist {
     pub login: Option<(String, String)>,
     /// When its channels were last read, in seconds since 1970.
     pub refreshed: Option<i64>,
+    /// Links to the guides to use: the ones given with it, or failing that the provider's own.
+    pub guides: Vec<String>,
 }
 
 impl Playlist {
@@ -73,7 +106,7 @@ impl Playlist {
     /// Everything about it that has to stay out of the log.
     pub fn secrets(&self) -> String {
         let (username, password) = self.login.as_ref().map_or(("", ""), |(u, p)| (u, p));
-        format!("{} {username} {password}", self.address)
+        format!("{} {username} {password} {}", self.address, self.guides.join(" "))
     }
 }
 
@@ -86,6 +119,8 @@ pub struct Channel {
     pub number: Option<i64>,
     /// Its place in `Lineup::categories`.
     pub category: Option<usize>,
+    /// What it's called in its playlist's guide.
+    pub guide_id: Option<String>,
     pub source: Source,
 }
 
@@ -141,15 +176,16 @@ impl Store {
             let same = old.iter().find(|o| o.address == new.address && o.login == new.login && !kept.contains(&o.id));
             if let Some(same) = same {
                 change.execute(
-                    "UPDATE playlists SET name = ?, position = ? WHERE id = ?",
-                    params![new.name, position, same.id],
+                    "UPDATE playlists SET name = ?, position = ?, own_guides = ? WHERE id = ?",
+                    params![new.name, position, new.guides.join("\n"), same.id],
                 )?;
                 kept.push(same.id);
             } else {
                 let (username, password) = new.login.clone().unzip();
                 change.execute(
-                    "INSERT INTO playlists (name, address, username, password, position) VALUES (?, ?, ?, ?, ?)",
-                    params![new.name, new.address, username, password, position],
+                    "INSERT INTO playlists (name, address, username, password, position, own_guides)
+                     VALUES (?, ?, ?, ?, ?, ?)",
+                    params![new.name, new.address, username, password, position, new.guides.join("\n")],
                 )?;
             }
         }
@@ -160,9 +196,10 @@ impl Store {
     }
 
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
-        let mut query = self
-            .0
-            .prepare("SELECT id, name, address, username, password, refreshed FROM playlists ORDER BY position")?;
+        let mut query = self.0.prepare(
+            "SELECT id, name, address, username, password, refreshed, iif(own_guides = '', guides, own_guides)
+             FROM playlists ORDER BY position",
+        )?;
         let rows = query.query_map([], |row| {
             Ok(Playlist {
                 id: row.get(0)?,
@@ -170,6 +207,7 @@ impl Store {
                 address: row.get(2)?,
                 login: row.get::<_, Option<String>>(3)?.zip(row.get(4)?),
                 refreshed: row.get(5)?,
+                guides: row.get::<_, String>(6)?.lines().map(str::to_owned).collect(),
             })
         })?;
         rows.collect()
@@ -220,7 +258,7 @@ impl Store {
         let mut out = Lineup::default();
         let mut categories = self.0.prepare("SELECT name FROM categories WHERE playlist = ? ORDER BY position")?;
         let mut channels = self.0.prepare(
-            "SELECT id, name, number, category, address, user_agent, referrer FROM channels
+            "SELECT id, name, number, category, address, user_agent, referrer, guide_id FROM channels
              WHERE playlist = ? ORDER BY position",
         )?;
         for playlist in self.playlists()? {
@@ -235,6 +273,7 @@ impl Store {
                     name: row.get(1)?,
                     number: row.get(2)?,
                     category: row.get::<_, Option<usize>>(3)?.map(|category| first + category),
+                    guide_id: row.get(7)?,
                     source: Source {
                         address: row.get(4)?,
                         user_agent: row.get(5)?,
@@ -249,6 +288,24 @@ impl Store {
             out.playlists.push((playlist.id, playlist.name));
         }
         Ok(out)
+    }
+
+    /// Channels that are favourites: their playlists, ids and names.
+    pub fn favourites(&self) -> Result<Vec<(i64, String, String)>> {
+        let mut query = self.0.prepare("SELECT playlist, id, name FROM favourites")?;
+        query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect()
+    }
+
+    pub fn set_favourite(&self, playlist: i64, id: &str, name: &str, on: bool) -> Result<()> {
+        if on {
+            let add = "INSERT OR REPLACE INTO favourites (playlist, id, name) VALUES (?, ?, ?)";
+            self.0.execute(add, params![playlist, id, name])?;
+        } else {
+            // By name too, as an id can change when the playlist's refreshed.
+            let remove = "DELETE FROM favourites WHERE playlist = ? AND (id = ? OR name = ?)";
+            self.0.execute(remove, params![playlist, id, name])?;
+        }
+        Ok(())
     }
 
     pub fn setting(&self, name: &str) -> Result<Option<String>> {
@@ -266,7 +323,7 @@ mod tests {
     use crate::refresh::Found;
 
     fn named(name: &str, address: &str) -> file::Named {
-        file::Named { name: name.into(), address: address.into(), login: None }
+        file::Named { name: name.into(), address: address.into(), login: None, guides: Vec::new() }
     }
 
     fn fetched(names: &[&str]) -> Fetched {
@@ -312,6 +369,60 @@ mod tests {
 
         store.refreshed(ids[1], &fetched(&["f"]), 8).unwrap();
         assert_eq!(names(&store), ["f"]);
+    }
+
+    #[test]
+    fn guides_given_replace_the_providers_own() {
+        let mut store = Store::in_memory().unwrap();
+        let mut playlist = named("One", "http://one");
+        store.set_playlists(&[playlist.clone()]).unwrap();
+        assert!(store.playlists().unwrap()[0].guides.is_empty());
+        let new = Fetched { guides: vec!["http://g/1".into(), "http://g/2".into()], ..fetched(&["a"]) };
+        store.refreshed(1, &new, 7).unwrap();
+        assert_eq!(store.playlists().unwrap()[0].guides, ["http://g/1", "http://g/2"]);
+        playlist.guides = vec!["http://mine".into()];
+        store.set_playlists(&[playlist]).unwrap();
+        let playlist = &store.playlists().unwrap()[0];
+        assert_eq!((playlist.guides.len(), playlist.refreshed), (1, Some(7)));
+        assert!(playlist.secrets().contains("http://mine"));
+    }
+
+    #[test]
+    fn favourites_go_by_id_or_name() {
+        let mut store = Store::in_memory().unwrap();
+        store.set_playlists(&[named("One", "http://one")]).unwrap();
+        store.set_favourite(1, "x", "BBC One", true).unwrap();
+        store.set_favourite(1, "x", "BBC One", true).unwrap();
+        store.set_favourite(1, "y", "ITV", true).unwrap();
+        assert_eq!(store.favourites().unwrap().len(), 2);
+        store.set_favourite(1, "new x", "BBC One", false).unwrap();
+        assert_eq!(store.favourites().unwrap(), [(1, "y".into(), "ITV".into())]);
+        // They go with their playlist.
+        store.set_playlists(&[]).unwrap();
+        assert!(store.favourites().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_database_from_an_older_version_is_brought_up_to_date() {
+        let folder = std::env::temp_dir().join(format!("tellycine-older-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("test.db");
+        {
+            let old = Connection::open(&file).unwrap();
+            old.execute_batch(VERSIONS[0]).unwrap();
+            old.pragma_update(None, "user_version", 1).unwrap();
+            old.execute_batch(
+                "INSERT INTO playlists (name, address, position, refreshed, guides) VALUES ('One', 'http://one', 0, 5, 'http://g');
+                 INSERT INTO channels (playlist, position, id, name, address, guide_id) VALUES (1, 0, 'a', 'A', 'http://a', 'a.uk')",
+            )
+            .unwrap();
+        }
+        let mut store = Store::open(&file).unwrap();
+        store.set_playlists(&[named("One", "http://one")]).unwrap();
+        assert_eq!(store.playlists().unwrap()[0].guides, ["http://g"]);
+        assert_eq!(store.lineup().unwrap().channels[0].guide_id.as_deref(), Some("a.uk"));
+        drop(store);
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

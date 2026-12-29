@@ -31,6 +31,13 @@ impl Source {
     }
 }
 
+/// Which version of a file it is, in its server's own terms.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Version {
+    pub etag: Option<String>,
+    pub modified: Option<String>,
+}
+
 /// Closes a stream from another thread, even while it's connecting or waiting for data.
 #[derive(Clone, Default)]
 pub struct Closer(Arc<Mutex<(bool, Option<TcpStream>)>>);
@@ -95,6 +102,7 @@ pub struct Stream {
     /// How much is left, for a server that says how much there is.
     left: Option<u64>,
     pub kind: String,
+    pub version: Version,
     /// What each step was, and how long after the start it finished.
     pub steps: Vec<(&'static str, Duration)>,
 }
@@ -202,13 +210,29 @@ fn why(e: &std::io::Error) -> String {
 }
 
 pub fn open(source: &Source, closer: &Closer) -> Result<Stream, String> {
+    ask_for(source, closer, "")?.ok_or_else(|| "the server answered 304".into())
+}
+
+/// Opens a file that's read whole, which may come zipped. `None` if it's still the version given.
+pub fn open_file(source: &Source, closer: &Closer, had: &Version) -> Result<Option<Stream>, String> {
+    let mut more = "Accept-Encoding: gzip\r\n".to_owned();
+    for (name, value) in [("If-None-Match", &had.etag), ("If-Modified-Since", &had.modified)] {
+        if let Some(value) = value {
+            more += &format!("{name}: {}\r\n", one_line(value));
+        }
+    }
+    ask_for(source, closer, &more)
+}
+
+/// `more` is any headers to add. `None` if the server says the file hasn't changed.
+fn ask_for(source: &Source, closer: &Closer, more: &str) -> Result<Option<Stream>, String> {
     let started = Instant::now();
     let mut steps = Vec::new();
     let mut address = source.address.clone();
     for _ in 0..=REDIRECTS {
         let to = parse(&address)?;
         let socket = connect(&to, closer, source.patience.unwrap_or(READ), started, &mut steps)?;
-        let (body, status, headers) = ask(socket, &to, source)?;
+        let (body, status, headers) = ask(socket, &to, source, more)?;
         steps.push(("answered", started.elapsed()));
         let header = |name: &str| headers.iter().find(|(n, _)| n == name).map(|(_, v)| v.as_str());
         match (status, header("location")) {
@@ -217,8 +241,13 @@ pub fn open(source: &Source, closer: &Closer) -> Result<Stream, String> {
                 let chunked = header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
                 let kind = header("content-type").unwrap_or_default().to_owned();
                 let left = header("content-length").and_then(|v| v.parse().ok()).filter(|_| !chunked);
-                return Ok(Stream { body, chunk: chunked.then_some(0), left, kind, steps });
+                let version = Version {
+                    etag: header("etag").map(str::to_owned),
+                    modified: header("last-modified").map(str::to_owned),
+                };
+                return Ok(Some(Stream { body, chunk: chunked.then_some(0), left, kind, version, steps }));
             }
+            (304, _) => return Ok(None),
             _ => return Err(format!("the server answered {status}")),
         }
     }
@@ -265,22 +294,26 @@ fn connect(
 
 type Answer = (BufReader<Socket>, u16, Vec<(String, String)>);
 
-fn ask(mut socket: Socket, to: &Address, source: &Source) -> Result<Answer, String> {
+/// Without the line ends that would let it add headers of its own.
+fn one_line(text: &str) -> String {
+    text.replace(['\r', '\n'], "")
+}
+
+fn ask(mut socket: Socket, to: &Address, source: &Source, more: &str) -> Result<Answer, String> {
     let usual = to.port == if to.secure { 443 } else { 80 };
     let port = if usual { String::new() } else { format!(":{}", to.port) };
-    // From a playlist, so without the line ends that would let it add headers of its own.
-    let clean = |text: &str| text.replace(['\r', '\n'], "");
-    let user_agent = clean(source.user_agent.as_deref().unwrap_or(USER_AGENT));
+    let user_agent = one_line(source.user_agent.as_deref().unwrap_or(USER_AGENT));
     let mut request = format!(
         "GET {} HTTP/1.1\r\nHost: {}{port}\r\nUser-Agent: {user_agent}\r\nAccept: */*\r\nConnection: close\r\n",
         to.path, to.host
     );
     if let Some(referrer) = &source.referrer {
-        request += &format!("Referer: {}\r\n", clean(referrer));
+        request += &format!("Referer: {}\r\n", one_line(referrer));
     }
     if let Some(login) = &to.login {
         request += &format!("Authorization: Basic {login}\r\n");
     }
+    request += more;
     request += "\r\n";
     socket.send(request.as_bytes()).map_err(|e| why(&e))?;
     let mut body = BufReader::with_capacity(64 * 1024, socket);
@@ -459,6 +492,22 @@ mod tests {
         let mut get = || open(&Source::new(&address), &Closer::default()).unwrap().read_to_string(&mut text);
         assert_eq!(get().unwrap(), 5);
         assert!(get().is_err());
+    }
+
+    #[test]
+    fn a_file_isnt_sent_again_until_it_changes() {
+        let (address, requests) = server(vec![
+            "HTTP/1.1 200 OK\r\nETag: \"v1\"\r\nLast-Modified: Wed, 31 Jan 2024 20:00:00 GMT\r\n\r\none".into(),
+            "HTTP/1.1 304 Not Modified\r\n\r\n".into(),
+        ]);
+        let (source, closer) = (Source::new(address), Closer::default());
+        let mut first = open_file(&source, &closer, &Version::default()).unwrap().unwrap();
+        assert_eq!(all(&mut first), "one");
+        assert!(open_file(&source, &closer, &first.version).unwrap().is_none());
+        let requests = requests.join().unwrap();
+        assert!(requests[0].contains("\r\nAccept-Encoding: gzip\r\n") && !requests[0].contains("If-"));
+        assert!(requests[1].contains("\r\nIf-None-Match: \"v1\"\r\n"));
+        assert!(requests[1].contains("\r\nIf-Modified-Since: Wed, 31 Jan 2024 20:00:00 GMT\r\n"));
     }
 
     #[test]

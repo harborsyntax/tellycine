@@ -1,8 +1,21 @@
 //! Keeps addresses and logins out of the log and off the screen.
 
 /// Parts of an address that say nothing about whose it is.
-const HARMLESS: [&str; 10] =
-    ["live", "get.php", "player_api.php", "m3u_plus", "username", "password", "type", "output", "m3u8", "index.m3u8"];
+const HARMLESS: [&str; 13] = [
+    "http",
+    "https",
+    "live",
+    "get.php",
+    "player_api.php",
+    "xmltv.php",
+    "m3u_plus",
+    "username",
+    "password",
+    "type",
+    "output",
+    "m3u8",
+    "index.m3u8",
+];
 
 /// Takes addresses out of a text: whole ones, and any part of `address` that turns up alone.
 pub fn hide(text: &str, address: &str) -> String {

@@ -8,10 +8,10 @@ use playlists::xtream::{self, Account, Login};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Read};
 use std::time::Duration;
-use stream::http::{self, Closer, Source};
+use stream::http::{self, Closer, Source, Version};
 
 /// Some servers take a long while to put a big list together.
-const PATIENCE: Duration = Duration::from_secs(60);
+pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
 const LARGEST: u64 = 256 * 1024 * 1024;
 const NO_CATEGORY: &str = "Uncategorised";
 
@@ -40,9 +40,20 @@ pub struct Found {
 
 fn open(address: String, closer: &Closer) -> Result<Box<dyn BufRead>, String> {
     let source = Source { patience: Some(PATIENCE), ..Source::new(address) };
-    let mut body = BufReader::with_capacity(64 * 1024, http::open(&source, closer)?);
-    let zipped = body.fill_buf().map_err(|e| e.to_string())?.starts_with(&[0x1F, 0x8B]);
-    Ok(if zipped { Box::new(BufReader::new(MultiGzDecoder::new(body))) } else { Box::new(body) })
+    let body = http::open_file(&source, closer, &Version::default())?.ok_or("the server answered 304")?;
+    unzipped(body).map_err(|e| e.to_string())
+}
+
+/// Unzips what turns out to be zipped. A zipped file can be zipped again for sending.
+pub(crate) fn unzipped(input: impl Read + 'static) -> std::io::Result<Box<dyn BufRead>> {
+    let mut input: Box<dyn BufRead> = Box::new(BufReader::with_capacity(64 * 1024, input));
+    for _ in 0..2 {
+        if !input.fill_buf()?.starts_with(&[0x1F, 0x8B]) {
+            break;
+        }
+        input = Box::new(BufReader::with_capacity(64 * 1024, MultiGzDecoder::new(input)));
+    }
+    Ok(input)
 }
 
 fn download(address: String, closer: &Closer) -> Result<Vec<u8>, String> {

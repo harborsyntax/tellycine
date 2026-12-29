@@ -7,5 +7,5 @@ publish.workspace = true
 [dependencies]
 flate2 = "1"
 playlists = { path = "../playlists" }
-rusqlite = { version = "0.44", default-features = false, features = ["bundled", "fallible_uint"] }
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint"] }
 stream = { path = "../stream" }

@@ -32,7 +32,14 @@ fn playlist(line: &str) -> Playlist {
     let (mut named, wrong) = file::read(line);
     assert!(wrong.is_empty());
     let named = named.remove(0);
-    Playlist { id: 1, name: named.name, address: named.address, login: named.login, refreshed: None }
+    Playlist {
+        id: 1,
+        name: named.name,
+        address: named.address,
+        login: named.login,
+        refreshed: None,
+        guides: named.guides,
+    }
 }
 
 fn get(line: &str) -> Result<Fetched, String> {
