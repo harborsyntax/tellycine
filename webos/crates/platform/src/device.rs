@@ -2,6 +2,7 @@
 
 use std::ffi::CStr;
 use std::fs;
+use std::time::Duration;
 
 fn text(bytes: &[libc::c_char]) -> String {
     // SAFETY: uname ends each of its fields with a zero.
@@ -34,6 +35,14 @@ pub fn give_way() {
         let thread = libc::syscall(libc::SYS_gettid) as libc::id_t;
         libc::setpriority(libc::PRIO_PROCESS as _, thread, 15);
     }
+}
+
+/// How long the processor has spent on the thread it's called on, which leaves out waiting.
+pub fn worked() -> Duration {
+    let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: it fills in what it's given.
+    unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
+    Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
 }
 
 /// The time in seconds since 1970.

@@ -2,7 +2,7 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** milestones 0 and 1 are done. Milestone 2 is built, and in use with a full playlist. Still to check are a run of more than 12 minutes and the return from the background. Milestone 3 is built, and has still to be measured on the TV.
+**Status:** milestones 0 and 1 are done. Milestones 2 and 3 are built and measured, and in use with a full playlist and guide. Still to check is a run of more than 12 minutes.
 
 **The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
 
@@ -48,13 +48,13 @@ These are targets to measure against on the GX, not promises:
 | Action | Target | Measured on the GX |
 | --- | --- | --- |
 | Press a key → something changes on screen | 50 ms | 2 to 12 ms to draw it, 25 ms at worst, plus the screen's own delay |
-| CH+ → the new channel's name, number and programme | 50 ms | The same, without the programme until there's a guide |
+| CH+ → the new channel's name, number and programme | 50 ms | The same |
 | CH+ → picture | Under 1 second on a typical HD channel | 0.75 to 0.88 s for all 8 on a real playlist. On the test channels, 0.83 to 0.94 s for 9 of 12, and 1.0 to 1.5 s for the others |
 | Open the app → picture on the last channel | 2 seconds | 1.5 s, with 6,849 channels |
-| Return to the app when it's still in memory | 0.5 seconds | Not yet. The decoder alone takes nearly that long, so expect about 0.9 s |
-| Guide scrolling | 60 fps, no dropped frames | Milestone 3 |
+| Return to the app when it's still in memory | 0.5 seconds | 0.8 s. The decoder alone takes nearly 0.5 s |
+| Guide scrolling | 60 fps, no dropped frames | 50 fps with a 50 fps channel playing, 8 frames of 3,518 late. The TV slows its display to match the channel, so that's as fast as it goes |
 
-The app used 96 MB while playing, with 6,849 channels loaded. Reading those from the provider and saving them took 1.1 seconds. In 12 minutes of one 4K channel, no pictures were dropped. When the connection was cut on purpose, it was back after 2.4 seconds and the picture never stopped.
+The app used 96 MB while playing, with 6,849 channels loaded. Reading those from the provider and saving them took 1.1 seconds. In 12 minutes of one 4K channel, no pictures were dropped. The first guide, 12.9 MB compressed with 207,511 programmes, took 46 seconds to download and import while a channel played and the guide scrolled. One picture was dropped in those 70 seconds. It takes 30 MB of storage. When the connection was cut on purpose, it was back after 2.4 seconds and the picture never stopped.
 
 How:
 
@@ -65,7 +65,7 @@ How:
 - **Playback starts on the first complete picture** with a small buffer that grows while you watch.
 - **Nothing is drawn when nothing changes.** Full-screen TV uses almost no processor time.
 - **Refreshes give way to playback**, as in Android 1.20.1: slow downloads and rests between batches while a channel plays.
-- **OLED care:** the guide and other still screens dim after a few minutes without a key press.
+- **OLED care:** the guide closes after 5 minutes without a key press, and the channel list after 30 seconds.
 
 Part of every channel change belongs to the provider: connecting, then waiting for the next complete picture in the stream. The app logs each stage separately, so we can see which part is ours.
 

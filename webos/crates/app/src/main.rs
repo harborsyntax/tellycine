@@ -141,7 +141,7 @@ struct Frames {
     count: u32,
     late: u32,
     slowest: Duration,
-    /// How long was spent on them before handing them over.
+    /// How long the processor had spent on this thread before the first.
     worked: Duration,
 }
 
@@ -151,7 +151,9 @@ impl Frames {
     fn next(&mut self, now: Instant) -> f32 {
         let gap = self.last.map(|last| now - last);
         self.last = Some(now);
-        self.since.get_or_insert(now);
+        if self.since.is_none() {
+            (self.since, self.worked) = (Some(now), device::worked());
+        }
         if let Some(gap) = gap {
             self.count += 1;
             self.late += u32::from(gap > LATE);
@@ -169,7 +171,7 @@ impl Frames {
                 f64::from(self.count) / since.elapsed().as_secs_f64(),
                 self.late,
                 self.slowest.as_secs_f64() * 1000.0,
-                self.worked.as_secs_f64() * 1000.0 / f64::from(self.count)
+                (device::worked() - self.worked).as_secs_f64() * 1000.0 / f64::from(self.count)
             );
         }
         *self = Frames::default();
@@ -364,9 +366,6 @@ impl App {
             if !self.canvas.finish(&self.window.gl) {
                 break;
             }
-        }
-        if let Some(since) = self.frames.last {
-            self.frames.worked += since.elapsed();
         }
         self.window.swap();
         if !self.small && small {
