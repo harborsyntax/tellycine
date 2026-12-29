@@ -15,40 +15,6 @@ struct TvDecoder {
     starfish: Starfish,
     app: String,
     window: String,
-    trial: usize,
-}
-
-/// Settings of LG's player to compare, for how soon the first picture appears. The first is what's
-/// used otherwise. On webOS 5.6.2, low delay mode, smaller buffers, not pausing at the decode time
-/// and leaving the sound out made no difference, and leaving out the kind of transmission failed.
-/// The kind "WEBRTC" shows a picture 0.4 seconds sooner, but plays as fast as it's fed.
-pub const TRIALS: [&str; 7] = [
-    "as usual",
-    "show the preroll picture",
-    "render queue of 1",
-    "time from the system clock",
-    "forced preroll",
-    "live timestamps",
-    "all but live timestamps",
-];
-
-fn change(payload: &mut Value, trial: usize) {
-    let option = &mut payload["args"][0]["option"];
-    if matches!(trial, 1 | 6) {
-        option["avSink"] = json!({ "videoSink": { "type": "main_video", "showPrerollFrame": true } });
-    }
-    if matches!(trial, 2 | 6) {
-        option["externalStreamingInfo"]["contents"]["esInfo"]["videoRenderQueueThreshold"] = 1.into();
-    }
-    if matches!(trial, 3 | 6) {
-        option["useCurrentTimeWithSystemClock"] = true.into();
-    }
-    if matches!(trial, 4 | 6) {
-        option["forcedPrerollOnPause"] = true.into();
-    }
-    if trial == 5 {
-        option["timeStampMode"] = 1.into();
-    }
 }
 
 fn sound(codec: Codec, channels: u8, rate: u32) -> (&'static str, Option<(&'static str, Value)>) {
@@ -64,6 +30,9 @@ fn sound(codec: Codec, channels: u8, rate: u32) -> (&'static str, Option<(&'stat
 }
 
 /// What the player wants to know before it takes a stream. `None` for video it can't take.
+///
+/// On webOS 5.6.2 the picture starts 0.45 to 0.5 seconds after the first data. Only the kind of
+/// transmission "WEBRTC" is quicker, but it plays as fast as it's fed. PLAN.md lists what else was tried.
 fn payload(format: &Format, app: &str, window: &str) -> Option<Value> {
     let video = match format.video {
         Codec::H264 => "H264",
@@ -154,8 +123,7 @@ fn hdr(format: &Format) -> Option<Value> {
 
 impl Decoder for TvDecoder {
     fn load(&mut self, format: &Format, events: Sender<Event>) -> Result<(), String> {
-        let mut payload = payload(format, &self.app, &self.window).ok_or("this kind of video can't be decoded yet")?;
-        change(&mut payload, self.trial);
+        let payload = payload(format, &self.app, &self.window).ok_or("this kind of video can't be decoded yet")?;
         self.starfish.load(&payload.to_string(), move |event| {
             let _ = events.send(match event {
                 starfish::Event::Loaded => Event::Loaded,
@@ -205,7 +173,6 @@ pub struct OwnPlay {
     /// How long after asking the decoder was first given anything, in milliseconds.
     fed: u128,
     said: usize,
-    trial: usize,
 }
 
 impl OwnPlay {
@@ -224,7 +191,6 @@ impl OwnPlay {
             picture: String::new(),
             fed: 0,
             said: 0,
-            trial: 0,
         })
     }
 }
@@ -236,10 +202,10 @@ impl Playback for OwnPlay {
         self.current = index;
         self.status = "Opening...".into();
         self.said = 0;
-        log!("channel {}: {}, {}", index + 1, channels[index].name, TRIALS[self.trial]);
-        let (app, window, trial) = (self.app.clone(), self.video.id(), self.trial);
+        log!("channel {}: {}", index + 1, channels[index].name);
+        let (app, window) = (self.app.clone(), self.video.id());
         let decoder = move || -> Result<Box<dyn Decoder>, String> {
-            Ok(Box::new(TvDecoder { starfish: Starfish::new()?, app, window, trial }))
+            Ok(Box::new(TvDecoder { starfish: Starfish::new()?, app, window }))
         };
         self.session = Some(Session::open(channels[index].address.clone(), decoder, self.closing.take()));
     }
@@ -293,10 +259,6 @@ impl Playback for OwnPlay {
             }
         }
         changed
-    }
-
-    fn trial(&mut self, number: usize) {
-        self.trial = number;
     }
 
     fn playing(&self) -> bool {

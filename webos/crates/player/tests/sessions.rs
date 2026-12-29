@@ -51,7 +51,7 @@ impl Decoder for Pretend {
         self.did.lock().unwrap().push(Did::Play);
         let events = self.events.as_ref().unwrap();
         events.send(Event::Playing).unwrap();
-        events.send(Event::Shown(1)).unwrap();
+        events.send(Event::At(0)).unwrap();
     }
 
     fn feed(&mut self, kind: Kind, time: i64, _: &[u8]) -> Fed {

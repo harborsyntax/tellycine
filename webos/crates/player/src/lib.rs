@@ -392,10 +392,7 @@ fn play(
     }
     let asked = Instant::now();
     let (mut loaded, mut shown, mut dropped, mut at) = (false, 0, 0, 0);
-    let mut fed: Option<Instant> = None;
-    // How long after the first data the first picture's time came round. The decoder gives the time
-    // a few times a second, always a little late, so the earliest answer is the closest.
-    let mut moving = i64::MAX;
+    let (mut fed, mut started) = (false, false);
     let mut ended: Option<String> = None;
     let mut reported = Instant::now();
     loop {
@@ -410,17 +407,15 @@ fn play(
                     decoder.play();
                 }
                 Event::Playing => tell.news(News::Playing),
-                Event::Shown(more) => {
-                    if shown == 0 {
-                        tell.news(News::Shown);
-                    }
-                    shown += more;
-                }
+                Event::Shown(more) => shown += more,
                 Event::Dropped(more) => dropped += more,
                 Event::At(time) => {
                     at = time;
-                    if let Some(fed) = fed {
-                        moving = moving.min(fed.elapsed().as_millis() as i64 - time / 1_000_000);
+                    // The decoder only says so a few times a second, so count back to the start.
+                    if !std::mem::replace(&mut started, true) {
+                        let since = Duration::from_nanos(time.max(0) as u64);
+                        let now = Instant::now();
+                        tell.at(now.checked_sub(since).unwrap_or(now), News::Shown);
                     }
                 }
                 Event::Failed(why) => return Err(why),
@@ -433,8 +428,7 @@ fn play(
         let mut busy = false;
         if loaded {
             busy = video.feed(Kind::Video, decoder, waiting, tell) | audio.feed(Kind::Audio, decoder, waiting, tell);
-            if busy && fed.is_none() {
-                fed = Some(Instant::now());
+            if busy && !std::mem::replace(&mut fed, true) {
                 tell.news(News::Fed);
             }
         }
@@ -444,7 +438,7 @@ fn play(
             let held = waiting.bytes.load(Ordering::Relaxed) / 1024;
             let at = at / 1_000_000;
             tell.step(format!(
-                "{shown} pictures shown, {dropped} dropped, moving {moving} ms after the first data, at {at} ms, {ahead} ms read ahead, {held} KB waiting"
+                "{shown} pictures shown, {dropped} dropped, at {at} ms, {ahead} ms read ahead, {held} KB waiting"
             ));
         }
         if ended.is_some() {

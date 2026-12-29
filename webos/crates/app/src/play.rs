@@ -24,8 +24,6 @@ pub trait Playback {
     fn stop(&mut self);
     /// Takes what's happened since last time. True if there's something new to draw.
     fn update(&mut self, window: &Window, channels: &[Channel]) -> bool;
-    /// Which settings to try from the next channel on, where there's a choice.
-    fn trial(&mut self, _number: usize) {}
     fn playing(&self) -> bool;
     fn status(&self) -> &str;
     fn finish(self: Box<Self>, window: &Window);
