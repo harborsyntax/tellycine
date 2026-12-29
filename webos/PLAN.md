@@ -2,7 +2,7 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** milestone 0 is done. In milestone 1, both ways of playing work on the GX with real SD, HD and 4K HDR channels. Still to do: judge them by eye and ear, try interlaced channels and MPEG Layer II sound, and choose.
+**Status:** milestones 0 and 1 are done. We play channels with our own stream reader and LG's Starfish decoder (A). Next is milestone 2.
 
 **The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
 
@@ -77,28 +77,25 @@ There are two ways to play a stream on webOS 5, and both go to the same hardware
 | For | Fast changes, our own buffering and reconnects, user agent and referrer, full stats | Far less code |
 | Against | More to write | Little control. One test on webOS 4.5 took about 1.2 seconds from load to playing |
 
-**Measured on the GX** with three real channels (960×540 HEVC, 1080p H.264 and 4K HEVC HDR10 with Dolby Atmos, all 50 pictures a second), changing from one to the next:
+**Chosen: A**, after comparing both on the GX with real channels. It looked better by eye, and changing channel is quick:
 
-| | SD | HD | 4K |
+| Channel | First picture after | Of which the provider | Of which the decoder |
 | --- | --- | --- | --- |
-| A: until the first picture is shown | 1.0 s | 1.0 to 1.4 s | 1.2 s |
-| A: of which the decoder | 0.6 s | 0.6 s | 0.6 s |
-| B: until LG's player says it's playing | 1.0 s | 1.2 s | 1.6 s |
+| 4K HEVC, HDR10, Dolby Atmos, 50 fps | 0.84 s | 0.23 s | 0.50 s |
+| 1080p HEVC, 50 fps | 0.85 to 0.98 s | 0.26 to 0.38 s | 0.48 s |
+| 720p H.264, 50 fps | 0.84 to 0.88 s | 0.20 to 0.32 s | 0.46 to 0.50 s |
+| 540p H.264, 25 fps | 1.33 s | 0.77 s | 0.48 s |
+| The first after opening the app (4K) | 1.57 s | 0.82 s | 0.54 s |
 
-- **The two aren't measured alike.** In A, the decoder says it's playing about half a second before the first picture. B may do the same, and doesn't report its first picture. A's figures are to the nearest 0.2 seconds, as that's how often the decoder reports.
-- **In A, the provider takes 0.3 to 0.5 seconds**, for a redirect and then the stream.
-- **The first channel after opening the app takes longer** (1.4 to 3.1 seconds in A), partly while LG's library loads. Loading it while connecting, using the channel's format from last time, should hide most of that.
-- **The provider sends 40 to 50 seconds of video at once**, so both ways start that far behind live. A can choose where in it to start; B can't. The app holds at most 24 MB of it.
-- **The decoder's 0.6 seconds could be 0.2.** Its low-latency setting (`contentsType` `WEBRTC`) shows a picture that soon, but doesn't keep time: it plays as fast as it's fed. The app would have to feed it at the right speed. Low delay mode, smaller buffers, not pausing at the decode time and leaving out the sound made no difference.
+No pictures were dropped. B took 1.0 to 1.6 seconds to say it was playing, on an earlier set of channels, and doesn't say when its first picture appears.
 
-**Recommendation: A.** Milestone 1 tries both on the GX with real channels, so the choice rests on measurements. B stays as the fallback.
-
-Formats to handle in A:
-
-- **Containers:** MPEG-TS over HTTP first, then HLS.
-- **Video:** H.264, HEVC (including HDR10 and HLG) and MPEG-2.
-- **Sound:** AAC, Dolby Digital and Dolby Digital Plus go to the TV. MPEG Layer II, common on UK SD channels, isn't in Kodi's list for this player, so we decode it ourselves.
-- **Interlaced channels** (1080i, 576i): left to the TV's own deinterlacer. This needs early testing: on Android, splitting interlaced frames into fields froze the picture while the sound carried on.
+- **The provider's time** covers a redirect and then the stream, so it's two connections.
+- **The first channel after opening** has taken up to 3 seconds, partly while LG's library loads. Loading it while connecting should hide some of that.
+- **The provider sends 10 to 45 seconds of video at once**, so playback starts that far behind live. We can choose where in it to start. The app holds at most 24 MB of it.
+- **The decoder's half second is LG's.** Its low-latency setting (`contentsType` `WEBRTC`) shows a picture in 0.2 seconds, but plays as fast as it's fed. Pacing it ourselves would save about 0.3 seconds and risk uneven motion, so it's left as a later experiment.
+- **Settings that made no difference:** `lowDelayMode`, smaller buffers, `pauseAtDecodeTime` off, no sound, `showPrerollFrame`, `videoRenderQueueThreshold`, `useCurrentTimeWithSystemClock`, `forcedPrerollOnPause` and `timeStampMode`.
+- **Not tested on the TV:** interlaced channels, as there were none to try. **Not supported yet:** MPEG Layer II sound, which plays silently, and HLS. B stays in the test app until HLS is settled.
+- **Closing the app makes the TV fall back to its last input.** A device there can wake and take the screen again, a few seconds after the app is reopened. The app waits in the background and carries on when it's back in front.
 
 ## First version
 
@@ -163,7 +160,7 @@ Test channel addresses go in `channels.txt` beside `deploy.sh` on the PC, one `n
 | --- | --- |
 | LG's player library is undocumented and varies by webOS version | Milestone 1 comes before any interface work |
 | Rust asks for a newer Linux than the GX has (4.15, against 4.4) | It runs, including threads and networking. C++ is the fallback |
-| Channel changes are slow when formats differ | Measure in milestone 1; keep the player open where formats match |
+| Channel changes are slow when formats differ | They aren't: under a second between formats, unless the provider is slow |
 | An LG update could remove root | Keep automatic updates off. LG has patched the known methods in current webOS 5 firmware |
 | Licences: Płyń is GPL-3.0, Kodi GPL-2.0 or later, SS4S LGPL-3.0, and Tellycine has no licence file | Learn from them, copy no code |
 
