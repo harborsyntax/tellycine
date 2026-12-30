@@ -170,12 +170,24 @@ What the GX (webOS 5.6.2) did in a test with four clips at 50 pictures a second:
 - **A third and fourth** would have to be decoded by the processor. That hasn't been tried, and it's unlikely to keep up with HD at 50 pictures a second.
 - **Sound:** the TV has two sound decoders, and five channels in its mixer for sound that's decoded by software (`useSoftwareAudioDecoder`). Two sounds at once, and their volumes, still have to be tried with main and sub.
 
-**Multi-view** is built for two on that basis, with the Android app's layouts and options. It hasn't been on the TV yet.
+**Multi-view** is built for two on that basis, with the Android app's layouts and options. It doesn't work on the TV yet. On its first try:
+
+- **One channel stopped.** The TV has one main output for sound (`main_sound`). Whichever channel loaded last took it, and the player of the other said it was disconnected (news 10002, code 16) and froze, picture and all. The test above missed it, as only one of its two clips had sound.
+- **Then no channel would play** until the app was closed. The channel that froze had never shown a picture, and closing it didn't give its decoder back. One channel alone asks for room for 4K, which no longer fitted.
+
+What's been done about it:
+
+- **Decoders start one at a time,** each waiting up to 5 seconds for the other's first picture, so one isn't frozen before it has begun.
+- **A channel that's refused room for 4K** asks again for no more than it needs, if it's HD or less.
+- **A channel in multi-view with no picture after 10 seconds** says so, instead of staying black.
+- **The sound is still open.** LG's library ties the main output to the kind of window a channel says it's in, and a `floating` one seems to have no claim on it, so the second channel says that. Opened with `compare`, the app tries five ways one after another, and logs how many pictures each channel has shown. If none lets both be heard, only the channel that's heard can have its sound open, and switching has to open them again.
+
+How it behaves:
 
 - **Starting it opens the first channel again,** for the main output and with only the decoders it needs, as one alone sets nearly all of them aside. The second waits for that. Until the second has been picked, the first plays on.
 - **Leaving it** doesn't open the channel again if it's on the main output with stereo sound. One on the sub output has to be.
 - **A channel that fails** is tried three more times, then left until it's asked for, as opening it for ever could cost the other its connection. If the TV gives one's decoders to the other, it isn't tried again by itself.
-- **To find out on the TV:** whether both sounds are heard, whether the volumes work, and how the sub output's picture looks when it's the big one. The app can be opened with `tv sound` to compare the TV's own sound decoders, until that's settled.
+- **To find out on the TV:** whether both sounds are heard, whether the volumes work, and how the sub output's picture looks when it's the big one.
 
 ## Testing on the TV
 

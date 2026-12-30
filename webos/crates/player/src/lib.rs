@@ -195,6 +195,36 @@ impl Drop for Over {
     }
 }
 
+/// Has decoders start one at a time. If one starts while another's still on its way to its first picture,
+/// the TV can freeze that, and then never lets go of it.
+#[derive(Clone, Default)]
+pub struct Turns(Arc<Mutex<bool>>);
+
+/// Others can start once this is dropped.
+pub struct Turn(Turns);
+
+/// How long to keep others waiting for a first picture.
+pub const TURN: Duration = Duration::from_secs(5);
+
+impl Turns {
+    /// Waits for a turn. `None` if it's closed first.
+    pub fn take(&self, closer: &Closer) -> Option<Turn> {
+        while !closer.is_closed() {
+            if !std::mem::replace(&mut *self.0.lock().unwrap_or_else(|e| e.into_inner()), true) {
+                return Some(Turn(self.clone()));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        None
+    }
+}
+
+impl Drop for Turn {
+    fn drop(&mut self) {
+        *self.0.0.lock().unwrap_or_else(|e| e.into_inner()) = false;
+    }
+}
+
 impl Session {
     /// Starts a stream, with the sound that's wanted. `decoder` is made on the session's own thread. If
     /// any of `after` are still closing, connecting doesn't wait for them but decoding does.
@@ -203,11 +233,12 @@ impl Session {
         wanted: Wanted,
         decoder: impl FnOnce() -> Result<Box<dyn Decoder>, String> + Send + 'static,
         after: Vec<Closing>,
+        turns: Turns,
     ) -> Session {
         let count = Count::default();
         let counted = count.clone();
         let play = move |closer: &Closer, tell: &Tell| {
-            run(source, &wanted, decoder, after, &Around { closer, tell, count: &counted })
+            run(source, &wanted, decoder, after, &turns, &Around { closer, tell, count: &counted })
         };
         let mut session = Session::start(play);
         session.count = count;
@@ -556,6 +587,7 @@ fn run(
     wanted: &Wanted,
     decoder: impl FnOnce() -> Result<Box<dyn Decoder>, String>,
     after: Vec<Closing>,
+    turns: &Turns,
     around: &Around,
 ) -> Result<(), String> {
     let Around { closer, tell, count } = *around;
@@ -573,12 +605,19 @@ fn run(
     let mut decoder = decoder()?;
     let opening = opening(&waiting, wanted, around)?;
     tell.news(News::Format(opening.format.clone()));
-    let result = play(&mut *decoder, opening, &waiting, around);
+    let Some(turn) = turns.take(around.closer) else { return Ok(()) };
+    let result = play(&mut *decoder, opening, &waiting, turn, around);
     decoder.unload();
     result
 }
 
-fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: &Around) -> Result<(), String> {
+fn play(
+    decoder: &mut dyn Decoder,
+    opening: Opening,
+    waiting: &Waiting,
+    turn: Turn,
+    around: &Around,
+) -> Result<(), String> {
     let Around { closer, tell, count } = *around;
     let (sender, events) = channel();
     decoder.load(&opening.format, sender)?;
@@ -622,6 +661,7 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
     // When the decoder last said the time, and the last picture's time if it's stopped there.
     let (mut said, mut stalled) = (Instant::now(), None);
     let mut started = false;
+    let mut turn = Some(turn);
     let mut ended: Option<String> = None;
     let (mut reported, mut again) = (Instant::now(), REPORT);
     loop {
@@ -654,6 +694,9 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
                 Event::Failed(why) => return Err(why),
                 Event::Said(what) => tell.step(what),
             }
+        }
+        if started || asked.elapsed() > TURN {
+            drop(turn.take());
         }
         if !loaded && asked.elapsed() > LOAD {
             return Err("the TV's decoder didn't get ready".into());

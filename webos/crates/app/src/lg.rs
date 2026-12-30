@@ -1,8 +1,8 @@
 //! Playing a channel with LG's own player, for HLS, which our reader doesn't do yet.
 
-use crate::decoder::{LOUDEST, Share};
+use crate::decoder::{LOUDEST, Share, TURNS};
 use platform::tv_player::TvPlayer;
-use player::{Closing, Format, News, Tell};
+use player::{Closing, Format, News, TURN, Tell, Turn};
 use serde_json::Value;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
@@ -27,13 +27,14 @@ pub fn play(
     if closer.is_closed() {
         return Ok(());
     }
+    let Some(turn) = TURNS.take(closer) else { return Ok(()) };
     let mut player = TvPlayer::new(app)?;
-    player.load(address, window, share.output.name())?;
+    player.load(address, window, share.output.name(), share.output.window())?;
     // Until it has a name there's no closing it, so this waits even if it's no longer wanted.
     let media = answer(&player, "load")?;
     let media = media["mediaId"].as_str().ok_or_else(|| format!("the TV's player said {media}"))?;
     player.opened(media)?;
-    let result = follow(&player, share, closer, tell);
+    let result = follow(&player, share, turn, closer, tell);
     if player.unload() {
         let _ = answer(&player, "unload");
     }
@@ -50,10 +51,14 @@ fn answer(player: &TvPlayer, to: &str) -> Result<Value, String> {
     Err("the TV's player didn't answer".into())
 }
 
-fn follow(player: &TvPlayer, share: &Share, closer: &Closer, tell: &Tell) -> Result<(), String> {
+fn follow(player: &TvPlayer, share: &Share, turn: Turn, closer: &Closer, tell: &Tell) -> Result<(), String> {
+    let (mut turn, asked) = (Some(turn), Instant::now());
     let mut seen: Vec<String> = Vec::new();
     let mut volume = LOUDEST;
     while !closer.is_closed() {
+        if asked.elapsed() > TURN {
+            drop(turn.take());
+        }
         let wanted = share.volume.load(Ordering::Relaxed);
         if wanted != volume {
             volume = wanted;
@@ -69,7 +74,10 @@ fn follow(player: &TvPlayer, share: &Share, closer: &Closer, tell: &Tell) -> Res
             }
             match name.as_str() {
                 "videoInfo" => tell.news(News::Format(format(value))),
-                "playing" => tell.news(News::Shown),
+                "playing" => {
+                    drop(turn.take());
+                    tell.news(News::Shown);
+                }
                 "bufferingStart" => tell.news(News::Stalled),
                 "bufferingEnd" => tell.news(News::Moving),
                 "endOfStream" => return Err("the stream ended".into()),

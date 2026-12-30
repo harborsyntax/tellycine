@@ -4,6 +4,7 @@ mod adding;
 mod banner;
 mod browse;
 mod channels;
+mod compare;
 mod decoder;
 mod guide;
 mod languages;
@@ -27,6 +28,7 @@ mod zap;
 use banner::{Banner, Now, Screen};
 use browse::{Browse, Did, View, World};
 use channels::{Arranged, Channels, List, Mark, by_name};
+use compare::Compare;
 use decoder::{LOUDEST, Output};
 use guide::Guide;
 use library::{Library, Update};
@@ -133,7 +135,6 @@ fn run(started: Instant) -> Result<(), String> {
     let mut channels = Channels::new(lineup, favourites.collect());
     let window = Window::open("Tellycine", SIZE.0, SIZE.1)?;
     log!("window open");
-    decoder::TVS_OWN_SOUND.store(asked("tv sound"), Ordering::Relaxed);
     let tuner = Tuner::new(&window, ID, Output::Alone);
     let canvas = Canvas::new(&window.gl, Fonts::load()?)?;
     let tour = if asked("guide tour") {
@@ -170,6 +171,7 @@ fn run(started: Instant) -> Result<(), String> {
         away: false,
         refreshed: None,
         tour,
+        compare: asked("compare").then(|| Compare::new(started)),
         pressed: None,
     };
     let read = |name: &str| setting(name).and_then(|text| Mark::read(&text));
@@ -289,6 +291,7 @@ struct App {
     /// When playlists were last looked at.
     refreshed: Option<Instant>,
     tour: Option<Tour>,
+    compare: Option<Compare>,
     /// When a key was pressed that hasn't shown on screen yet.
     pressed: Option<Instant>,
 }
@@ -1061,6 +1064,65 @@ impl App {
         }
     }
 
+    /// Someone's using the remote now.
+    fn stop_tours(&mut self) {
+        self.tour = None;
+        if self.compare.take().is_some() {
+            decoder::Way::SubFloats.start();
+        }
+    }
+
+    /// Goes on with the comparison, if there is one. Temporary.
+    fn compare(&mut self, now: Instant, library: &Library) {
+        let Some(compare) = &mut self.compare else { return };
+        let Some(what) = compare.step(now, self.tuner.playing()) else { return };
+        let shown = |tuner: &Tuner| match tuner.stats() {
+            Some(stats) => format!("{} shown, {} dropped", stats.shown, stats.dropped),
+            None => "nothing".into(),
+        };
+        let second = self.second.as_ref().map_or("off".into(), shown);
+        log!("compare: main {}, sub {second}. Next, {what:?}", shown(&self.tuner));
+        match what {
+            compare::Do::Start(way, number) => {
+                way.start();
+                self.zap.say(&format!("Test {number} of {}", decoder::Way::ALL.len()), now);
+                let channels = &self.zap.channels;
+                let fits = |at: &usize| {
+                    let (Some(current), Some(other)) = (self.zap.current(), channels.get(*at)) else { return false };
+                    multi::refusal(&[current], other, channels.connections(other.playlist)).is_none()
+                };
+                let last = self.zap.previous().and_then(|previous| channels.find(previous));
+                let list = channels.members(self.zap.list());
+                let here = list.iter().position(|at| Some(*at) == self.zap.at()).unwrap_or(0);
+                let found = last.into_iter().chain(list[here..].iter().copied()).chain(list.iter().copied()).find(fits);
+                match found {
+                    Some(other) => self.pick(other),
+                    None => log!("compare: no other channel fits"),
+                }
+            }
+            compare::Do::Swap => {
+                for tile in self.multi.iter_mut().flat_map(|multi| &mut multi.tiles) {
+                    tile.sound = !tile.sound;
+                }
+                self.hear();
+                self.zap.say("Now the second channel's sound", now);
+            }
+            compare::Do::Reopen => self.tune_in(Output::Main),
+            compare::Do::Leave => {
+                let went_on = self.tuner.goes_on();
+                self.leave_multi(0, library);
+                if went_on {
+                    // Opened again anyway, to see that the TV has everything back.
+                    self.tune();
+                }
+            }
+            compare::Do::End => {
+                self.stop_tours();
+                self.zap.say("The tests are done", now);
+            }
+        }
+    }
+
     fn watch(&mut self, library: &mut Library, started: Instant) -> Result<(), String> {
         let mut shown: Option<Screen> = None;
         let mut size = self.window.size();
@@ -1112,6 +1174,7 @@ impl App {
                     self.frames.stop();
                 }
                 self.tour(now, library);
+                self.compare(now, library);
             }
 
             let screen = self.screen(library, now);
@@ -1134,7 +1197,12 @@ impl App {
             let moving = fading || self.browse.moving() || (0.01..0.99).contains(&faded);
             let getting = self.zap.current().is_none() && library.busy();
             let other = self.second.as_ref().is_some_and(Tuner::busy) || !self.closing.is_empty();
-            let busy = self.tuner.busy() || other || getting || self.tour.is_some() || self.guide.waiting();
+            let busy = self.tuner.busy()
+                || other
+                || getting
+                || self.tour.is_some()
+                || self.compare.is_some()
+                || self.guide.waiting();
             let longest = match self.logos.waiting() {
                 _ if busy => BUSY,
                 true => SOON,
@@ -1159,8 +1227,7 @@ impl App {
                         if matches!(key, Key::PointerShown | Key::PointerHidden) {
                             continue;
                         }
-                        // The remote is someone's now.
-                        self.tour = None;
+                        self.stop_tours();
                         if !repeat {
                             self.pressed = Some(Instant::now());
                         }
@@ -1180,7 +1247,7 @@ impl App {
                         self.point(x, y);
                     }
                     Event::PointerButton { button: LEFT_BUTTON, down, x, y } => {
-                        self.tour = None;
+                        self.stop_tours();
                         // Anywhere on the picture is as good as OK.
                         let open = self.browse.is_open() || self.settings.is_some() || self.multi.is_some();
                         let key = if open { self.point(x, y) } else { Some(Key::Ok) };

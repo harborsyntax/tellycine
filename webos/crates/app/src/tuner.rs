@@ -19,6 +19,8 @@ const WORKS: Duration = Duration::from_secs(10);
 /// How many times to open one of two channels again before leaving it to whoever's watching. Some
 /// providers hang up on one of them when they're opened too often.
 const TRIES: usize = 3;
+/// How long one of two channels can be decoding before it's clear there won't be a picture.
+const STUCK: Duration = Duration::from_secs(10);
 /// A channel that's opening for longer than this says so.
 const SLOW: Duration = Duration::from_millis(1200);
 
@@ -252,7 +254,7 @@ impl Tuner {
         self.session = Some(if self.hls {
             Session::start(move |closer, tell| lg::play(&source.address, &app, &window, &share, &after, closer, tell))
         } else {
-            Session::open(source, wanted, move || decoder::open(app, window, share), after)
+            Session::open(source, wanted, move || decoder::open(app, window, share), after, decoder::TURNS.clone())
         });
     }
 
@@ -387,6 +389,15 @@ impl Tuner {
                     change = Some(Change::Trouble);
                 }
             }
+        }
+        // The TV has frozen it. Closing it can lose the decoder for good, so that isn't done over and over.
+        let waited = now.saturating_duration_since(self.asked + Duration::from_millis(self.fed as u64));
+        let shared = self.share.output != Output::Alone;
+        if shared && self.state == State::Opening && self.fed > 0 && waited > STUCK {
+            log!("  {tag}no picture, though it's been fed for {} ms", waited.as_millis());
+            self.state = State::Failed("the TV didn't start this channel's picture".into());
+            self.given_up = true;
+            change = Some(Change::Trouble);
         }
         if self.retry.is_some_and(|at| now >= at) {
             log!("  {tag}opening it again");
