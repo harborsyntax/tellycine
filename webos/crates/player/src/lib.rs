@@ -36,8 +36,10 @@ const ASTRAY: i64 = 10 * 90_000;
 const GAPS: usize = 10;
 const USUAL: i64 = 150 * 90;
 /// ffmpeg, which providers pass channels on with, waits this long for whichever of the picture and sound
-/// has the later times when they're far apart, and sends the other on at once.
+/// has the later times when they're far apart, and sends the other on at once. That's each time it's passed
+/// on, which the stream doesn't say: twice is what the one channel like this seems to be.
 const HELD: i64 = 9950 * 90;
+const PASSED_ON: i64 = 2;
 /// How long to wait for a picture that such sound goes with.
 const WAIT_FOR_ITS_SOUND: Duration = Duration::from_secs(4);
 /// How long to go on changing sound before giving the decoder what there is.
@@ -408,14 +410,23 @@ fn opening(waiting: &Waiting, wanted: &Wanted, around: &Around) -> Result<Openin
             // Sound that's nowhere near is on a clock of its own, so it goes by what it's sent with.
             let (mut start, mut apart) = (start, 0);
             if let Some((first, last)) = sound_at.filter(|(_, at)| heard.is_some() && (latest - at).abs() > ASTRAY) {
-                let gap = if gaps.is_empty() { latest - last } else { gaps.iter().sum::<i64>() / gaps.len() as i64 };
-                apart = gap + HELD * gap.signum() - USUAL;
+                // The middle one, as a few can be far from the rest.
+                gaps.sort_unstable();
+                let gap = gaps.get(gaps.len() / 2).copied().unwrap_or(latest - last);
                 // What was sent before the sound that goes with it has none, so it's left out.
-                let from = complete.filter(|(_, pts)| start < first + apart && *pts >= first + apart);
-                let ready = gaps.len() >= GAPS && (from.is_some() || start >= first + apart);
-                if !ready && since.elapsed() < WAIT_FOR_ITS_SOUND {
+                let line_up = |times: i64| {
+                    let apart = gap + HELD * times * gap.signum() - USUAL;
+                    let from = complete.filter(|(_, pts)| start < first + apart && *pts >= first + apart);
+                    (from.is_some() || start >= first + apart).then_some((apart, from))
+                };
+                let lined_up = line_up(PASSED_ON).filter(|_| gaps.len() >= GAPS);
+                if lined_up.is_none() && since.elapsed() < WAIT_FOR_ITS_SOUND {
                     continue;
                 }
+                // If there isn't enough for that yet, sound at the wrong time is better than none.
+                let less = || (0..PASSED_ON).rev().find_map(line_up);
+                let from;
+                (apart, from) = lined_up.or_else(less).unwrap_or((gap - USUAL, None));
                 if let Some((from, pts)) = from {
                     let mut at = 0;
                     packets.retain(|packet: &Packet| {

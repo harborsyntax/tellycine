@@ -181,8 +181,8 @@ fn last_times(name: &str) -> [i64; 2] {
 
 #[test]
 fn sound_on_a_clock_of_its_own_goes_with_the_picture() {
-    // Its times are 571 seconds behind the picture's and ahead of them, and ffmpeg has passed them on,
-    // holding back whichever's later.
+    // Its times are 571 seconds behind the picture's and ahead of them, and ffmpeg has passed them on
+    // twice, holding back whichever's later each time.
     for (name, by) in [("h264-mp2-behind", 571_000), ("h264-mp2-ahead", -571_000)] {
         let did = Arc::new(Mutex::new(Vec::new()));
         let session = open(serve(name), &did, None);
