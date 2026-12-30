@@ -35,8 +35,15 @@ const ASTRAY: i64 = 10 * 90_000;
 /// the channels that were looked at.
 const GAPS: usize = 10;
 const USUAL: i64 = 150 * 90;
-/// How long to go on sorting what's arrived before giving the decoder more.
-const SORTING: Duration = Duration::from_millis(5);
+/// ffmpeg, which providers pass channels on with, waits this long for whichever of the picture and sound
+/// has the later times when they're far apart, and sends the other on at once.
+const HELD: i64 = 9950 * 90;
+/// How long to wait for a picture that such sound goes with.
+const WAIT_FOR_ITS_SOUND: Duration = Duration::from_secs(4);
+/// How long to go on changing sound before giving the decoder what there is.
+const CHANGING: Duration = Duration::from_millis(5);
+/// Sound from longer before the first picture than this isn't worth changing, in nanoseconds.
+const EARLY: i64 = 500_000_000;
 /// How long past the last picture's time to call it stopped.
 const STALLED: Duration = Duration::from_millis(400);
 /// How soon to log how it's going, and at most how long until the next time: each is twice the last.
@@ -323,8 +330,10 @@ fn opening(waiting: &Waiting, wanted: &Wanted, around: &Around) -> Result<Openin
     let mut heard = None;
     let mut packets = Vec::new();
     let mut pictures = 0;
-    // The time of the last packet of sound, and how far each has been behind the latest picture.
-    let (mut sound_at, mut gaps) = (None, Vec::<i64>::new());
+    // The times of the first and last packets of sound, and how far each has been behind the latest picture.
+    let (mut sound_at, mut gaps) = (None::<(i64, i64)>, Vec::<i64>::new());
+    // Where the last complete picture is in what's come, and its time, if the sound's nowhere near.
+    let mut complete: Option<(usize, i64)> = None;
     // When the first picture came, and the time of the last one so far.
     let (mut since, mut latest) = (Instant::now(), 0);
     loop {
@@ -344,7 +353,7 @@ fn opening(waiting: &Waiting, wanted: &Wanted, around: &Around) -> Result<Openin
                 audio = picked.map(|track| (track.clone(), Listener::new(track.codec)));
                 tell.news(News::Sounds(sounds, playing));
                 (found, heard, pictures) = (None, None, 0);
-                (sound_at, gaps) = (None, Vec::new());
+                (sound_at, gaps, complete) = (None, Vec::new(), None);
                 waiting.done(packets.drain(..).map(|p: Packet| p.data.len()).sum());
             }
             Some(Item::Packet(packet)) => {
@@ -363,8 +372,14 @@ fn opening(waiting: &Waiting, wanted: &Wanted, around: &Around) -> Result<Openin
                     }
                     pictures += 1;
                     latest = packet.pts.unwrap_or(latest).max(latest);
+                    if let (Some(pts), Some((_, at)), Some(track)) = (packet.pts, sound_at, &video)
+                        && (latest - at).abs() > ASTRAY
+                        && video::start(track.codec, &packet.data).is_some()
+                    {
+                        complete = Some((packets.len(), pts));
+                    }
                 } else if let Some((track, listener)) = audio.as_mut().filter(|(t, _)| t.pid == packet.pid) {
-                    sound_at = packet.pts.or(sound_at);
+                    sound_at = packet.pts.map(|pts| (sound_at.map_or(pts, |(first, _)| first), pts)).or(sound_at);
                     gaps.extend(packet.pts.filter(|_| found.is_some()).map(|pts| latest - pts));
                     if heard.is_none() {
                         heard = listener.hear(&packet.data);
@@ -385,16 +400,34 @@ fn opening(waiting: &Waiting, wanted: &Wanted, around: &Around) -> Result<Openin
             if heard.is_none() && audio.is_some() && !quiet {
                 continue;
             }
-            // Sound that's nowhere near is on a clock of its own. What's sent together goes together, but
-            // it takes a few to know how closely.
-            let mut apart = 0;
-            if let Some(at) = sound_at.filter(|at| heard.is_some() && (latest - at).abs() > ASTRAY) {
-                if gaps.len() < GAPS && since.elapsed() < WAIT_FOR_SOUND {
+            // Sound that's nowhere near is on a clock of its own, so it goes by what it's sent with.
+            let (mut start, mut apart) = (start, 0);
+            if let Some((first, last)) = sound_at.filter(|(_, at)| heard.is_some() && (latest - at).abs() > ASTRAY) {
+                let gap = if gaps.is_empty() { latest - last } else { gaps.iter().sum::<i64>() / gaps.len() as i64 };
+                apart = gap + HELD * gap.signum() - USUAL;
+                // What was sent before the sound that goes with it has none, so it's left out.
+                let from = complete.filter(|(_, pts)| start < first + apart && *pts >= first + apart);
+                let ready = gaps.len() >= GAPS && (from.is_some() || start >= first + apart);
+                if !ready && since.elapsed() < WAIT_FOR_ITS_SOUND {
                     continue;
                 }
-                let average = if gaps.is_empty() { latest - at } else { gaps.iter().sum::<i64>() / gaps.len() as i64 };
-                apart = average - USUAL;
-                tell.step(format!("its sound's times aren't the picture's, so they're moved {} ms", apart / 90));
+                if let Some((from, pts)) = from {
+                    let mut at = 0;
+                    packets.retain(|packet: &Packet| {
+                        at += 1;
+                        let keep = at > from || packet.pid != video.pid;
+                        if !keep {
+                            waiting.done(packet.data.len());
+                        }
+                        keep
+                    });
+                    start = pts;
+                }
+                tell.step(format!(
+                    "its sound's times aren't the picture's, so they're moved {} ms, by {} packets",
+                    apart / 90,
+                    gaps.len()
+                ));
             }
             let pid = audio.as_ref().map(|(track, _)| track.pid).filter(|_| heard.is_some());
             let missing = audio.map(|(track, listener)| (track.pid, listener)).filter(|_| heard.is_none());
@@ -419,10 +452,39 @@ fn opening(waiting: &Waiting, wanted: &Wanted, around: &Around) -> Result<Openin
 struct Queue {
     packets: VecDeque<(i64, Vec<u8>)>,
     last: i64,
+    /// What sound has to go through first, and what's still to. That takes time, so it's only done as the
+    /// decoder needs it.
+    change: Option<Change>,
+    unchanged: VecDeque<(Option<i64>, Vec<u8>)>,
 }
 
 impl Queue {
     fn push(&mut self, time: Option<i64>, data: Vec<u8>, waiting: &Waiting) {
+        if self.change.is_some() && time.is_none_or(|time| time > -EARLY) {
+            self.unchanged.push_back((time, data));
+        } else {
+            self.add(time, data, waiting);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.packets.is_empty() && self.unchanged.is_empty()
+    }
+
+    /// Changes some of what has to be, if there's nothing else to feed.
+    fn change(&mut self, waiting: &Waiting) {
+        let since = Instant::now();
+        while self.packets.is_empty() && since.elapsed() < CHANGING {
+            let (Some(change), Some((time, data))) = (&mut self.change, self.unchanged.pop_front()) else { return };
+            for (time, changed) in change.take(time, &data) {
+                waiting.made(changed.len());
+                self.add(Some(time), changed, waiting);
+            }
+            waiting.done(data.len());
+        }
+    }
+
+    fn add(&mut self, time: Option<i64>, data: Vec<u8>, waiting: &Waiting) {
         // Without a time of its own, it goes with the one before.
         let time = time.unwrap_or(self.last);
         // From before the first picture: sound for nothing, or pictures that need an earlier one.
@@ -436,6 +498,7 @@ impl Queue {
 
     /// Feeds until the decoder is full. True if it took anything.
     fn feed(&mut self, kind: Kind, decoder: &mut dyn Decoder, waiting: &Waiting, tell: &Tell) -> bool {
+        self.change(waiting);
         let mut any = false;
         while let Some((time, data)) = self.packets.front() {
             match decoder.feed(kind, *time, data) {
@@ -483,8 +546,9 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
     let (sender, events) = channel();
     decoder.load(&opening.format, sender)?;
     tell.step("decoder asked for");
-    let (mut video, mut audio) = (Queue::default(), Queue::default());
-    let (mut change, mut missing) = (opening.change, opening.missing);
+    let mut video = Queue::default();
+    let mut audio = Queue { change: opening.change, ..Queue::default() };
+    let mut missing = opening.missing;
     // The one kind that's changed on the way, so the one that isn't sure to work.
     let mut doubtful = opening.format.audio.is_some_and(|(codec, _)| codec == Codec::MpegAudio);
     let mut first_fed: Option<Instant> = None;
@@ -507,12 +571,6 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
             if known.is_some() {
                 missing = None;
                 tell.news(News::SoundCame);
-            }
-            waiting.done(packet.data.len());
-        } else if let Some(change) = &mut change {
-            for (time, changed) in change.take(time, &packet.data) {
-                waiting.made(changed.len());
-                audio.push(Some(time), changed, waiting);
             }
             waiting.done(packet.data.len());
         } else {
@@ -593,14 +651,12 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
         }
         if ended.is_some() {
             std::thread::sleep(Duration::from_millis(5));
-            if video.packets.is_empty() && audio.packets.is_empty() {
+            if video.is_empty() && audio.is_empty() {
                 return Err(ended.unwrap_or_default());
             }
             continue;
         }
-        // Whatever's arrived, waiting for more only if the decoder has nothing to do. Changing sound takes
-        // time, so the decoder gets what there is between.
-        let since = Instant::now();
+        // Whatever's arrived, waiting for more only if the decoder has nothing to do.
         let mut wait = Duration::from_millis(if busy { 0 } else { 4 });
         loop {
             match waiting.next(wait, closer) {
@@ -613,9 +669,6 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
                 }
             }
             wait = Duration::ZERO;
-            if since.elapsed() > SORTING {
-                break;
-            }
         }
     }
 }
