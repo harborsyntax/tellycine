@@ -104,6 +104,7 @@ tools/build.sh   # out/tellycine.ipk
 | `crates/store` | The SQLite database, and refreshing playlists and guides into it. |
 | `crates/stream` | HTTP, MPEG-TS, and reading what the video and sound are. `tests/data` holds short streams made with ffmpeg. |
 | `crates/ui` | Draws text and boxes. |
+| `homebrew` | The listing for Homebrew Channel, not sent yet. |
 | `ipk` | `appinfo.json`, icons and splash screen (made from `branding/` by `tools/icons.js`). |
 | `screenshots` | The pictures above, which the Homebrew Channel listing uses too. |
 | `tools` | Set-up, building, the libraries' licences, the manifest for Homebrew Channel, and installing on a TV: `deploy.sh`, from a computer that reaches it, takes a release's version or a test build that `publish-test-build.sh` has put on the `webos-builds` branch. |

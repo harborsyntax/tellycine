@@ -1,0 +1,21 @@
+title: Tellycine
+iconUri: https://raw.githubusercontent.com/harborsyntax/tellycine/main/webos/ipk/icon-large.png
+manifestUrl: https://github.com/harborsyntax/tellycine/releases/download/webos-latest/io.github.harborsyntax.tellycine.manifest.json
+category: multimedia
+pool: main
+requirements:
+  webosRelease: '>=5.0'
+shortDescription: Fully native webOS version of the Tellycine IPTV app with a focus on speed
+screenshots:
+  - url: https://raw.githubusercontent.com/harborsyntax/tellycine/main/webos/screenshots/guide.jpg
+    caption: The guide, with the channel still playing
+  - url: https://raw.githubusercontent.com/harborsyntax/tellycine/main/webos/screenshots/banner.jpg
+    caption: What's on, over the picture
+  - url: https://raw.githubusercontent.com/harborsyntax/tellycine/main/webos/screenshots/channels.jpg
+    caption: The channel list
+  - url: https://raw.githubusercontent.com/harborsyntax/tellycine/main/webos/screenshots/multi-view.jpg
+    caption: Two channels at once
+  - url: https://raw.githubusercontent.com/harborsyntax/tellycine/main/webos/screenshots/options.jpg
+    caption: A channel's options
+description: |
+  Fully native webOS version of the Tellycine IPTV app with a focus on speed
