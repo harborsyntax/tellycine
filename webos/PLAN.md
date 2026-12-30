@@ -189,7 +189,7 @@ To be listed there, the app has to meet its [rules](https://www.webosbrew.org/de
 - **Licence:** MIT.
 - **Manifest:** every release has one, and the newest is always at `releases/download/webos-latest/`. The repository's own lint passes with it, and only asks for screenshots.
 - **Which TVs:** its compatibility checker finds the libraries the app is linked to on every version from 1.2 to 11.2. That says nothing of whether LG's player works the same there, so only webOS 5 is claimed until others are tried.
-- **What's left behind:** nothing runs at start-up and the TV's system isn't changed. The folder with playlists and settings outlives the app, as updates replace the app's own, and **Remove all data** clears it.
+- **What's left behind:** nothing runs at start-up and the TV's system isn't changed. The folder with playlists and settings outlives the app, as updates replace the app's own, and **Remove all data** clears it. Checked on the GX by uninstalling 0.2.0: apart from that folder, all that was left was the TV's own sandbox for the app, `/var/palm/jail/<ID>`, holding a 464 KB cache of the TV's media software.
 - **ID:** it has to be under a domain that's ours or our GitHub name, and can't change once it's listed. So after 0.2.0 it went from `app.tellycine.webos` to `io.github.harborsyntax.tellycine`, which the TV takes for a different app.
 - **No starting with the TV:** the setting for it, which put the app on the TV's list of inputs, was removed after 0.2.0. It was never tried, and it would have been the only thing the app changed outside its own folder.
 - **Still to do:** screenshots with streams that are free to show, and installing it through Homebrew Channel.
