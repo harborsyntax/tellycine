@@ -12,7 +12,7 @@ bash deploy.sh <the TV's address> 0.2.0
 
 That downloads the version you ask for from the [releases](https://github.com/harborsyntax/tellycine/releases?q=webos), checks it, installs it and opens it. The app is then on the TV's home screen. The `.ipk` in the release is an ordinary webOS package, so other ways of installing one should work too, but haven't been tried.
 
-To update, install the new version the same way. Playlists, favourites and settings are kept in `/media/developer/app.tellycine.webos`, and stay there if you remove the app: delete that folder too if you want them gone.
+To update, install the new version the same way. Playlists, favourites and settings are kept in `/media/developer/app.tellycine.webos`, and stay there if you uninstall the app. To have them gone too, choose **Remove all data** in Settings first.
 
 ## Playlists
 The first time it opens, the app shows a code to scan. That opens a page on your phone, served by the TV itself, where you add an Xtream login, an M3U link or a playlist file. Both have to be on the same network. A playlist is tried before it's added, so a mistake is told on the phone. To change a playlist's address or login, add it again with the same name.
@@ -25,6 +25,7 @@ Later, that's under **Settings**, with everything else about playlists:
 - **Channel logos** in the guide and the channel list. A channel without one shows its initials.
 - **Start with the TV:** puts the app on the TV's list of inputs, so the TV can come back on to it. Not yet tried on a TV.
 - **Stats for nerds:** the picture, sound, connection and memory, over the picture.
+- **Remove all data:** everything the app keeps on the TV, playlists and logins included. The app then closes, and starts from nothing the next time.
 
 The guide comes from the provider: from the login, or the link the playlist gives. Other guide links can be used instead, or as well. The app reads a playlist again when it's more than a day old, and a guide when it's more than 12 hours old, giving way to whatever's playing.
 
@@ -83,6 +84,8 @@ tools/build.sh   # out/tellycine.ipk
 `cargo test` and `cargo run` work on a PC too, with SDL2 installed (`libsdl2-dev`): the app opens in a window, without the parts that need the TV.
 
 ## Layout
+[CODE.md](CODE.md) goes through how it works and why, for anyone reviewing it.
+
 | Path | Contents |
 | --- | --- |
 | `crates/platform` | The window, OpenGL ES, the remote's keys and what the TV offers. The LG parts are only in builds for the TV. |
@@ -94,10 +97,10 @@ tools/build.sh   # out/tellycine.ipk
 | `crates/stream` | HTTP, MPEG-TS, and reading what the video and sound are. `tests/data` holds short streams made with ffmpeg. |
 | `crates/ui` | Draws text and boxes. |
 | `ipk` | `appinfo.json`, icons and splash screen (made from `branding/` by `tools/icons.js`). |
-| `tools` | Set-up, building, the libraries' licences, and installing on a TV: `deploy.sh`, from a computer that reaches it, takes a release's version or a test build that `publish-test-build.sh` has put on the `webos-builds` branch. |
+| `tools` | Set-up, building, the libraries' licences, the manifest for Homebrew Channel, and installing on a TV: `deploy.sh`, from a computer that reaches it, takes a release's version or a test build that `publish-test-build.sh` has put on the `webos-builds` branch. |
 
 ### Releasing
-The version is in `Cargo.toml` and `ipk/appinfo.json`; `build.sh` checks they match. To release, change it in both, run `cargo check` so that `Cargo.lock` follows, and say what's new in `release-notes/v<version>.md`. The [webOS workflow](../.github/workflows/webos.yml) tests and builds every change, and publishes `webos-v<version>` when a new version reaches `main`. These releases are never marked "latest": Android TVs update from the address of the latest one.
+The version is in `Cargo.toml` and `ipk/appinfo.json`; `build.sh` checks they match. To release, change it in both, run `cargo check` so that `Cargo.lock` follows, and say what's new in `release-notes/v<version>.md`. The [webOS workflow](../.github/workflows/webos.yml) tests and builds every change, and publishes `webos-v<version>` when a new version reaches `main`. These releases are never marked "latest": Android TVs update from the address of the latest one. So the manifest Homebrew Channel reads for the newest version is in a release of its own, `webos-latest`.
 
 The log is `tellycine.log` beside the program on the TV, started again each time the app opens. The one before is kept as `tellycine.last.log`.
 

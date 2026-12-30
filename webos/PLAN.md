@@ -182,6 +182,16 @@ What the GX (webOS 5.6.2) did in a test with four clips at 50 pictures a second:
 - **On the GX,** with two 1080p channels at 50 pictures a second, one with AAC sound and one with Dolby Digital Plus: both played for two minutes with sound from both and none of the 3,472 pictures each had shown by the last count dropped. First pictures came about a second after starting it. The sound was moved once, by 27 ms, and was then within 8 ms on average. Channels alone still opened afterwards.
 - **Not tried on the TV yet:** a 4K channel in multi-view, changing one of the two, and two HLS channels.
 
+### Homebrew Channel
+
+To be listed there, the app has to meet its [rules](https://www.webosbrew.org/develop/guides/publishing/rules/) and what its [app repository](https://github.com/webosbrew/apps-repo) asks for.
+
+- **Licence:** MIT.
+- **Manifest:** every release has one, and the newest is always at `releases/download/webos-latest/`. The repository's own lint passes with it, and only asks for screenshots.
+- **Which TVs:** its compatibility checker finds the libraries the app is linked to on every version from 1.2 to 11.2. That says nothing of whether LG's player works the same there, so only webOS 5 is claimed until others are tried.
+- **What's left behind:** nothing runs at start-up and the TV's system isn't changed. The folder with playlists and settings outlives the app, as updates replace the app's own, and **Remove all data** clears it. What the TV does with **Start with the TV** once the app's gone is still to be tried.
+- **Still to do:** the app's ID has to be under a domain that's ours or our GitHub name, screenshots with streams that are free to show, and installing it through Homebrew Channel.
+
 ## Testing on the TV
 
 Builds are made in the cloud and installed from a PC on the same network as the TV:
