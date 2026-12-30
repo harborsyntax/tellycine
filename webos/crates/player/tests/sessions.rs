@@ -161,6 +161,48 @@ fn mpeg_sound_is_decoded_first() {
     assert!(sound.windows(2).all(|w| w[1] - w[0] == 32), "{sound:?}");
 }
 
+/// A stream with this added to its sound's times, in seconds.
+fn restamped(mut data: Vec<u8>, by: i64) -> Vec<u8> {
+    for packet in data.chunks_mut(188) {
+        // Those of its sound that a time is in, past any adaptation field and the start of the header.
+        if (packet[1] & 0x5F, packet[2]) != (0x41, 1) {
+            continue;
+        }
+        let at = 4 + if packet[3] & 0x20 != 0 { 1 + usize::from(packet[4]) } else { 0 };
+        assert_eq!((&packet[at..at + 3], packet[at + 7] & 0x80), (&[0, 0, 1][..], 0x80));
+        let p = &mut packet[at + 9..at + 14];
+        let part = |byte: u8, by: i64| i64::from(byte) << by;
+        let pts = part(p[0] >> 1 & 7, 30) | part(p[1], 22) | part(p[2] >> 1, 15) | part(p[3], 7) | part(p[4] >> 1, 0);
+        let pts = (pts + by * 90_000).rem_euclid(1 << 33);
+        p[0] = p[0] & 0xF1 | (pts >> 30 << 1) as u8;
+        (p[1], p[2]) = ((pts >> 22) as u8, (pts >> 14) as u8 | 1);
+        (p[3], p[4]) = ((pts >> 7) as u8, (pts << 1) as u8 | 1);
+    }
+    data
+}
+
+#[test]
+fn sound_on_a_clock_of_its_own_goes_with_the_picture() {
+    let play = |by: i64| {
+        let did = Arc::new(Mutex::new(Vec::new()));
+        let session = open(serve_data(restamped(file("h264-5s-aac"), by)), &did, None);
+        wait("the pictures", || times(&did.lock().unwrap(), Kind::Video).len() >= 130);
+        session.close().wait();
+        let did = did.lock().unwrap();
+        (times(&did, Kind::Video), times(&did, Kind::Audio))
+    };
+    let (pictures, sound) = play(0);
+    for by in [-40_000, -571, 60] {
+        let (same, moved) = play(by);
+        assert_eq!(same, pictures);
+        // Within half a second, by where it is in the stream, and all by the same.
+        let out: Vec<i64> = moved.iter().rev().zip(sound.iter().rev()).map(|(a, b)| a - b).collect();
+        assert!(out[0].abs() < 500 && out.iter().all(|ms| (ms - out[0]).abs() <= 1), "{by} leaves it {out:?} ms out");
+        assert!(moved.len().abs_diff(sound.len()) <= 2);
+        println!("{by}: {} ms", out[0]);
+    }
+}
+
 /// Plays five and a half seconds of a stream whose sound only starts this far through it. Gives the
 /// sound it started with, whether it said that the sound came later, and what it said about it.
 fn with_late_sound(from: f64) -> (Option<Codec>, bool, Option<String>) {

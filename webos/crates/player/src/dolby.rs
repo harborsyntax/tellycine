@@ -1,4 +1,4 @@
-//! Makes Dolby Digital of samples, as the TV's decoder won't start with them as they are.
+//! Makes Dolby Digital of samples, which the TV's decoder plays.
 
 use crate::sound::lasting;
 use std::task::{Context, Poll, Waker};

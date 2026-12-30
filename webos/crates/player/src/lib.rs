@@ -28,6 +28,13 @@ const WAIT_FOR_SOUND: Duration = Duration::from_millis(1500);
 /// How long a decoder that's been given enough has to start with sound it may not take.
 const START: Duration = Duration::from_secs(3);
 const ENOUGH_TO_START: i64 = 2_000_000_000;
+/// Sound whose times are further than this from the picture's, in ticks of 1/90,000 of a second, isn't on
+/// the same clock.
+const ASTRAY: i64 = 10 * 90_000;
+/// How many packets of sound to go by, and how far behind the picture they usually are: 90 to 190 ms on
+/// the channels that were looked at.
+const GAPS: usize = 10;
+const USUAL: i64 = 150 * 90;
 /// How long to go on sorting what's arrived before giving the decoder more.
 const SORTING: Duration = Duration::from_millis(5);
 /// How long past the last picture's time to call it stopped.
@@ -297,6 +304,8 @@ struct Opening {
     format: Format,
     video: u16,
     audio: Option<u16>,
+    /// What to add to its sound's times, in ticks of 1/90,000 of a second.
+    apart: i64,
     /// What its sound has to go through first, for the decoder.
     change: Option<Change>,
     /// The sound track that it should be playing, if none has come that's known.
@@ -314,6 +323,8 @@ fn opening(waiting: &Waiting, wanted: &Wanted, around: &Around) -> Result<Openin
     let mut heard = None;
     let mut packets = Vec::new();
     let mut pictures = 0;
+    // The time of the last packet of sound, and how far each has been behind the latest picture.
+    let (mut sound_at, mut gaps) = (None, Vec::<i64>::new());
     // When the first picture came, and the time of the last one so far.
     let (mut since, mut latest) = (Instant::now(), 0);
     loop {
@@ -333,6 +344,7 @@ fn opening(waiting: &Waiting, wanted: &Wanted, around: &Around) -> Result<Openin
                 audio = picked.map(|track| (track.clone(), Listener::new(track.codec)));
                 tell.news(News::Sounds(sounds, playing));
                 (found, heard, pictures) = (None, None, 0);
+                (sound_at, gaps) = (None, Vec::new());
                 waiting.done(packets.drain(..).map(|p: Packet| p.data.len()).sum());
             }
             Some(Item::Packet(packet)) => {
@@ -352,6 +364,8 @@ fn opening(waiting: &Waiting, wanted: &Wanted, around: &Around) -> Result<Openin
                     pictures += 1;
                     latest = packet.pts.unwrap_or(latest).max(latest);
                 } else if let Some((track, listener)) = audio.as_mut().filter(|(t, _)| t.pid == packet.pid) {
+                    sound_at = packet.pts.or(sound_at);
+                    gaps.extend(packet.pts.filter(|_| found.is_some()).map(|pts| latest - pts));
                     if heard.is_none() {
                         heard = listener.hear(&packet.data);
                         if let Some((codec, _)) = heard.filter(|(codec, _)| *codec != track.codec) {
@@ -371,6 +385,17 @@ fn opening(waiting: &Waiting, wanted: &Wanted, around: &Around) -> Result<Openin
             if heard.is_none() && audio.is_some() && !quiet {
                 continue;
             }
+            // Sound that's nowhere near is on a clock of its own. What's sent together goes together, but
+            // it takes a few to know how closely.
+            let mut apart = 0;
+            if let Some(at) = sound_at.filter(|at| heard.is_some() && (latest - at).abs() > ASTRAY) {
+                if gaps.len() < GAPS && since.elapsed() < WAIT_FOR_SOUND {
+                    continue;
+                }
+                let average = if gaps.is_empty() { latest - at } else { gaps.iter().sum::<i64>() / gaps.len() as i64 };
+                apart = average - USUAL;
+                tell.step(format!("its sound's times aren't the picture's, so they're moved {} ms", apart / 90));
+            }
             let pid = audio.as_ref().map(|(track, _)| track.pid).filter(|_| heard.is_some());
             let missing = audio.map(|(track, listener)| (track.pid, listener)).filter(|_| heard.is_none());
             if let Some((_, listener)) = &missing {
@@ -384,7 +409,7 @@ fn opening(waiting: &Waiting, wanted: &Wanted, around: &Around) -> Result<Openin
                 audio: heard.map(|(codec, sound)| (if codec == Codec::AacLatm { Codec::Aac } else { codec }, sound)),
             };
             let change = heard.and_then(|(codec, sound)| Change::of(codec, sound));
-            return Ok(Opening { format, video: video.pid, audio: pid, change, missing, start, packets });
+            return Ok(Opening { format, video: video.pid, audio: pid, apart, change, missing, start, packets });
         }
     }
 }
@@ -463,12 +488,17 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
     // The one kind that's changed on the way, so the one that isn't sure to work.
     let mut doubtful = opening.format.audio.is_some_and(|(codec, _)| codec == Codec::MpegAudio);
     let mut first_fed: Option<Instant> = None;
-    let mut heard = false;
+    // How far the first of the sound is from the pictures it's sent with, for the log.
+    let mut gaps = Vec::new();
     let mut sort = |packet: Packet, video: &mut Queue, audio: &mut Queue| {
-        let time = packet.pts.map(|pts| (pts - opening.start) * 100_000 / 9);
-        if let Some(time) = time.filter(|_| Some(packet.pid) == opening.audio && !std::mem::replace(&mut heard, true)) {
-            let from = (time - video.last) / 1_000_000;
-            tell.step(format!("the first sound is {from} ms from the picture it's sent with"));
+        let apart = if Some(packet.pid) == opening.audio { opening.apart } else { 0 };
+        let time = packet.pts.map(|pts| (pts + apart - opening.start) * 100_000 / 9);
+        if let Some(time) = time.filter(|_| Some(packet.pid) == opening.audio && gaps.len() < GAPS) {
+            gaps.push((time - video.last) / 1_000_000);
+            if gaps.len() == GAPS {
+                let (first, average) = (gaps[0], gaps.iter().sum::<i64>() / GAPS as i64);
+                tell.step(format!("sound is sent {average} ms from the picture, {first} ms at first"));
+            }
         }
         if packet.pid == opening.video {
             video.push(time, packet.data, waiting);
