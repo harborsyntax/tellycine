@@ -35,7 +35,6 @@ enum Act {
     Open(Page),
     Days,
     Logos,
-    WithTv,
     Nerds,
     /// Shows or hides one of a playlist's categories, or all of them.
     Show(i64, Option<usize>, bool),
@@ -62,7 +61,6 @@ pub struct Row {
 pub enum Asked {
     Days(i64),
     Logos(bool),
-    WithTv(bool),
     Nerds(bool),
     /// Show or hide one of a playlist's categories, by its place in the facts, or all of them.
     Show(i64, Option<usize>, bool),
@@ -90,7 +88,6 @@ pub struct Facts {
     pub categories: Vec<Category>,
     pub days: i64,
     pub logos: bool,
-    pub with_tv: bool,
     pub nerds: bool,
     /// In seconds since 1970.
     pub time: i64,
@@ -241,12 +238,6 @@ impl Settings {
                         Act::Logos,
                     ),
                     row(
-                        "Start with the TV",
-                        on_off(facts.with_tv),
-                        "The TV comes on to Tellycine if it was the last thing you watched",
-                        Act::WithTv,
-                    ),
-                    row(
                         "Stats for nerds",
                         on_off(facts.nerds),
                         "Shows how the picture, sound and connection are doing",
@@ -333,7 +324,6 @@ impl Settings {
                 DAYS.get(next).map(|days| Asked::Days(*days))
             }
             (Key::Left | Key::Right, Some(Act::Logos)) => Some(Asked::Logos(!facts.logos)),
-            (Key::Left | Key::Right, Some(Act::WithTv)) => Some(Asked::WithTv(!facts.with_tv)),
             (Key::Left | Key::Right, Some(Act::Nerds)) => Some(Asked::Nerds(!facts.nerds)),
             (Key::Left, _) => self.back(),
             (Key::Ok, Some(act)) | (Key::Right, Some(act @ Act::Open(_))) => self.act(act, facts),
@@ -352,7 +342,6 @@ impl Settings {
                 Some(Asked::Days(DAYS[(days + 1) % DAYS.len()]))
             }
             Act::Logos => Some(Asked::Logos(!facts.logos)),
-            Act::WithTv => Some(Asked::WithTv(!facts.with_tv)),
             Act::Nerds => Some(Asked::Nerds(!facts.nerds)),
             Act::Show(id, which, on) => Some(Asked::Show(id, which, on)),
             Act::Refresh(id) => Some(Asked::Refresh(id)),
@@ -421,7 +410,7 @@ mod tests {
         };
         let category = |i: usize| Category { name: format!("c{i}"), channels: 1000 + i, shown: i != 3 };
         let (playlists, categories) = (vec![one(1, "One"), one(4, "Two")], (0..40).map(category).collect());
-        Facts { playlists, categories, days: 3, logos: true, with_tv: false, nerds: true, time: 60 }
+        Facts { playlists, categories, days: 3, logos: true, nerds: true, time: 60 }
     }
 
     struct Try {
@@ -468,7 +457,6 @@ mod tests {
         t.facts.days = 7;
         assert_eq!((t.keys(&[Key::Right]), t.keys(&[Key::Ok])), (None, Some(Asked::Days(1))));
         assert_eq!(t.keys(&[Key::Down, Key::Ok]), Some(Asked::Logos(false)));
-        assert_eq!(t.keys(&[Key::Down, Key::Ok]), Some(Asked::WithTv(true)));
         assert_eq!(t.keys(&[Key::Down, Key::Right]), Some(Asked::Nerds(false)));
         t.keys(&[Key::Down]);
         // Round to the top, but not with the key held.

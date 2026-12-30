@@ -130,11 +130,11 @@ impl Drop for Reading {
 /// inside, as playlists hold logins.
 fn folder(beside: &Path) -> PathBuf {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    let folder = Path::new("/media/developer/app.tellycine.webos");
-    let _ = std::fs::DirBuilder::new().mode(0o700).create(folder);
+    let folder = Path::new("/media/developer").join(crate::ID);
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&folder);
     // Fails if it's someone else's.
-    match std::fs::set_permissions(folder, PermissionsExt::from_mode(0o700)) {
-        Ok(()) => folder.into(),
+    match std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o700)) {
+        Ok(()) => folder,
         Err(_) => beside.into(),
     }
 }

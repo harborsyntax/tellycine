@@ -72,14 +72,13 @@ The behaviour files take the time as a value rather than asking the clock. So te
 
 ## What it changes on the TV
 
-- **Its own folder,** `/media/developer/app.tellycine.webos`: playlists, guides, logos and settings. It outlives the app, as an update replaces everything else. **Remove all data** deletes it (`erase` in `app/library.rs`).
-- **The TV's list of inputs,** only if **Start with the TV** is turned on (`platform/startup.rs`).
+- **Its own folder,** `/media/developer/io.github.harborsyntax.tellycine`: playlists, guides, logos and settings. It outlives the app, as an update replaces everything else. **Remove all data** deletes it (`erase` in `app/library.rs`).
 - **Nothing else.** It has no start-up script, asks for no root access while running, and doesn't write to the TV's system.
 
 ## What isn't known
 
 - It's been tried on one TV, an OLED GX with webOS 5.6.
-- Not tried there: Start with the TV, choosing between sound tracks, 4K in multi-view, changing a channel in multi-view, and interlaced channels.
+- Not tried there: choosing between sound tracks, 4K in multi-view, changing a channel in multi-view, and interlaced channels.
 - MPEG-2 channels can't be played, and on a few channels the sound is out of step with the picture.
 
 ## Checking it yourself

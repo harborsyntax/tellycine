@@ -2,7 +2,7 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** milestones 0 and 1 are done. Milestones 2 and 3 are built and measured, and in use with a full playlist and guide. Milestone 4 is on the TV: playlists have been added from a phone and removed on the TV, and guides of 13 to 31 MB were read while a channel played without dropping a picture. Sound that's MPEG plays too. Playlists to choose from in the guide, sorting, filtering, hiding categories and holding Back to go back to the picture are on it too: the TV gives the app a held Back as its Exit key once it's asked to. A channel has played for an hour without dropping a picture. Still to try there are choosing between sound tracks, and starting with the TV. Milestone 5 is version 0.1.0. Version 0.2.0 adds [channel logos](#channel-logos) and [two channels at once](#several-channels-at-once).
+**Status:** milestones 0 and 1 are done. Milestones 2 and 3 are built and measured, and in use with a full playlist and guide. Milestone 4 is on the TV: playlists have been added from a phone and removed on the TV, and guides of 13 to 31 MB were read while a channel played without dropping a picture. Sound that's MPEG plays too. Playlists to choose from in the guide, sorting, filtering, hiding categories and holding Back to go back to the picture are on it too: the TV gives the app a held Back as its Exit key once it's asked to. A channel has played for an hour without dropping a picture. Still to try there is choosing between sound tracks. Milestone 5 is version 0.1.0. Version 0.2.0 adds [channel logos](#channel-logos) and [two channels at once](#several-channels-at-once).
 
 **The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
 
@@ -144,7 +144,7 @@ Each one ends with something to try on the TV. The riskiest parts come first.
 | **1. Picture** | One stream, played both ways (A and B) | HD, 4K, interlaced and SD channels tested, timings recorded, A or B chosen |
 | **2. Zapping** | Playlists, CH+/CH−, numbers, previous channel, banner, reconnecting | Usable for everyday channel hopping; targets measured |
 | **3. Guide** | Guide import, grid, channel list, categories, favourites | Scrolls at 60 fps with a channel playing and a guide importing |
-| **4. Everyday use** | Add from phone, settings, automatic refresh, resume, start with the TV (optional) | You can use it for a week without a PC |
+| **4. Everyday use** | Add from phone, settings, automatic refresh, resume | You can use it for a week without a PC |
 | **5. Release** | CI, IPK on GitHub, docs | 0.1.0 installed from GitHub |
 
 ## After the first version
@@ -189,8 +189,10 @@ To be listed there, the app has to meet its [rules](https://www.webosbrew.org/de
 - **Licence:** MIT.
 - **Manifest:** every release has one, and the newest is always at `releases/download/webos-latest/`. The repository's own lint passes with it, and only asks for screenshots.
 - **Which TVs:** its compatibility checker finds the libraries the app is linked to on every version from 1.2 to 11.2. That says nothing of whether LG's player works the same there, so only webOS 5 is claimed until others are tried.
-- **What's left behind:** nothing runs at start-up and the TV's system isn't changed. The folder with playlists and settings outlives the app, as updates replace the app's own, and **Remove all data** clears it. What the TV does with **Start with the TV** once the app's gone is still to be tried.
-- **Still to do:** the app's ID has to be under a domain that's ours or our GitHub name, screenshots with streams that are free to show, and installing it through Homebrew Channel.
+- **What's left behind:** nothing runs at start-up and the TV's system isn't changed. The folder with playlists and settings outlives the app, as updates replace the app's own, and **Remove all data** clears it.
+- **ID:** it has to be under a domain that's ours or our GitHub name, and can't change once it's listed. So after 0.2.0 it went from `app.tellycine.webos` to `io.github.harborsyntax.tellycine`, which the TV takes for a different app.
+- **No starting with the TV:** the setting for it, which put the app on the TV's list of inputs, was removed after 0.2.0. It was never tried, and it would have been the only thing the app changed outside its own folder.
+- **Still to do:** screenshots with streams that are free to show, and installing it through Homebrew Channel.
 
 ## Testing on the TV
 
