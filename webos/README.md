@@ -14,8 +14,6 @@ That downloads the version you ask for from the [releases](https://github.com/ha
 
 To update, install the new version the same way. Playlists, favourites and settings are kept in `/media/developer/io.github.harborsyntax.tellycine`, and stay there if you uninstall the app. To have them gone too, choose **Remove all data** in Settings first.
 
-Up to 0.2.0 the app's ID was `app.tellycine.webos`, so the TV takes later versions for a different app: they're installed beside the old one, and start without its playlists. Once you've added them again, uninstall the old app and delete `/media/developer/app.tellycine.webos`, which has its logins in it.
-
 ## Playlists
 The first time it opens, the app shows a code to scan. That opens a page on your phone, served by the TV itself, where you add an Xtream login, an M3U link or a playlist file. Both have to be on the same network. A playlist is tried before it's added, so a mistake is told on the phone. To change a playlist's address or login, add it again with the same name.
 
