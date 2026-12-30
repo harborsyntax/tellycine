@@ -4,5 +4,6 @@
 pub mod audio;
 mod bits;
 pub mod http;
+pub mod latm;
 pub mod ts;
 pub mod video;

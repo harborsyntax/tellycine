@@ -99,6 +99,7 @@ No pictures were dropped. B took 1.0 to 1.6 seconds to say it was playing, on an
 - **Settings that made no difference:** `lowDelayMode`, smaller buffers, `pauseAtDecodeTime` off, no sound, `showPrerollFrame`, `videoRenderQueueThreshold`, `useCurrentTimeWithSystemClock`, `forcedPrerollOnPause` and `timeStampMode`.
 - **Not tested on the TV:** interlaced channels, as there were none to try. **Not supported yet:** joined-up Arabic writing, and HLS, which goes to LG's player (B) by itself, without a choice of sound track.
 - **MPEG Layer II sound is decoded by the app** and passed on as plain samples, as neither Kodi nor SS4S passes it to the TV as it is. That's still to be heard on the TV.
+- **Sound is known by what it is, not its label.** One UK channel says its sound is plain AAC and sends something else. AAC in the broadcast wrapper (LATM) is unwrapped by the app, and that's also still to be heard on the TV. Sound that can't be recognised is described in the log.
 - **Changing sound track opens the channel again**, as webOS 5 can't change its decoder's sound format while playing.
 - **Closing the app makes the TV fall back to its last input.** A device there can wake and take the screen again, a few seconds after the app is reopened. The app waits in the background and carries on when it's back in front.
 

@@ -1,6 +1,7 @@
 //! Reads what a sound track is from its first frame.
 
 use crate::bits::Bits;
+use crate::latm::{self, Latm};
 use crate::ts::Codec;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,18 +19,50 @@ pub fn describe(codec: Codec, data: &[u8]) -> Option<Sound> {
     (0..data.len().saturating_sub(8)).find_map(|at| {
         let frame = &data[at..];
         match codec {
-            Codec::Aac if frame[0] == 0xFF && frame[1] & 0xF6 == 0xF0 => adts(frame),
             Codec::Ac3 if frame[..2] == [0x0B, 0x77] => ac3(frame),
             Codec::Eac3 if frame[..2] == [0x0B, 0x77] => eac3(frame),
             // With another after it, as so little marks the start of one.
-            Codec::MpegAudio => mpeg_frame(frame)
-                .filter(|f| {
-                    frame.len() == f.length || frame.get(f.length..).is_some_and(|next| mpeg_frame(next).is_some())
-                })
-                .map(|f| f.sound),
+            Codec::Aac | Codec::MpegAudio | Codec::AacLatm => {
+                let length = length(codec, frame)?;
+                let next = frame.get(length..)?;
+                if !next.is_empty() && self::length(codec, next).is_none() {
+                    return None;
+                }
+                match codec {
+                    Codec::Aac => adts(frame),
+                    Codec::AacLatm => adts(Latm::default().unwrap(&frame[..length])?.first()?),
+                    _ => mpeg_frame(frame).map(|f| f.sound),
+                }
+            }
             _ => None,
         }
     })
+}
+
+/// What a sound track really is, for one that isn't what the stream says. Three frames in a row have to
+/// be of the same kind, as any one could be chance.
+pub fn recognise(data: &[u8]) -> Option<(Codec, Sound)> {
+    [Codec::Aac, Codec::AacLatm, Codec::MpegAudio].into_iter().find_map(|codec| {
+        let next = |at: usize| Some(at + length(codec, data.get(at..)?)?);
+        (0..data.len()).filter(|at| next(*at).and_then(next).and_then(next).is_some()).find_map(|at| {
+            // The first of them may not say what it is.
+            Some((codec, describe(codec, &data[at..])?))
+        })
+    })
+}
+
+/// The length of a frame with its header, if one starts here.
+fn length(codec: Codec, frame: &[u8]) -> Option<usize> {
+    match codec {
+        Codec::Aac => {
+            let [0xFF, b, _, d, e, f, ..] = *frame else { return None };
+            let length = usize::from(d & 3) << 11 | usize::from(e) << 3 | usize::from(f >> 5);
+            (b & 0xF6 == 0xF0 && length > 7).then_some(length)
+        }
+        Codec::AacLatm => latm::length(frame),
+        Codec::MpegAudio => mpeg_frame(frame).map(|f| f.length),
+        _ => None,
+    }
 }
 
 fn adts(frame: &[u8]) -> Option<Sound> {

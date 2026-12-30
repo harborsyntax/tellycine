@@ -10,6 +10,11 @@ impl<'a> Bits<'a> {
         Bits { data, at: 0 }
     }
 
+    /// How many bits have been read.
+    pub fn place(&self) -> usize {
+        self.at
+    }
+
     pub fn bit(&mut self) -> Option<bool> {
         let byte = self.data.get(self.at / 8)?;
         let bit = byte >> (7 - self.at % 8) & 1;

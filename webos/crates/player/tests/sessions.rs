@@ -181,6 +181,19 @@ fn with_late_sound(from: f64) -> (Option<Codec>, bool, Option<String>) {
 }
 
 #[test]
+fn wrapped_sound_is_given_as_plain() {
+    let did = Arc::new(Mutex::new(Vec::new()));
+    let session = open(serve("h264-latm"), &did, None);
+    wait("the sound", || times(&did.lock().unwrap(), Kind::Audio).len() > 50);
+    session.close().wait();
+    let did = did.lock().unwrap();
+    let Did::Load(format) = &did[0] else { panic!("{:?}", did[0]) };
+    assert_eq!(format.audio, Some((Codec::Aac, Sound { channels: 2, rate: 48_000 })));
+    let sound = times(&did, Kind::Audio);
+    assert!(sound.windows(2).all(|w| (20..=23).contains(&(w[1] - w[0]))), "{sound:?}");
+}
+
+#[test]
 fn sound_thats_a_little_late_is_waited_for() {
     assert_eq!(with_late_sound(0.0), (Some(Codec::Aac), false, None));
     // More than 25 pictures in.

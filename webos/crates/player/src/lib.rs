@@ -6,14 +6,14 @@ mod reader;
 pub mod sound;
 
 use reader::Reader;
-use sound::Mpeg;
+use sound::{Change, Listener};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
-use stream::audio::{self, Sound};
+use stream::audio::Sound;
 use stream::http::{Closer, Source};
 use stream::ts::{Codec, Item, Packet, Track};
 use stream::video::{self, Mastering, Picture};
@@ -38,7 +38,7 @@ pub struct Format {
     pub video: Codec,
     pub picture: Picture,
     pub mastering: Option<Mastering>,
-    /// MPEG sound is given to the decoder as plain 16-bit samples.
+    /// MPEG sound is given to the decoder as plain 16-bit samples, and all AAC in its plain wrapper.
     pub audio: Option<(Codec, Sound)>,
 }
 
@@ -280,8 +280,10 @@ struct Opening {
     format: Format,
     video: u16,
     audio: Option<u16>,
-    /// The sound track that it should be playing, if none of its sound has come.
-    missing: Option<Track>,
+    /// What its sound has to go through first, for the decoder.
+    change: Option<Change>,
+    /// The sound track that it should be playing, if none has come that's known.
+    missing: Option<(u16, Listener)>,
     /// The time of the first picture, which everything's counted from.
     start: i64,
     packets: Vec<Packet>,
@@ -290,14 +292,13 @@ struct Opening {
 fn opening(waiting: &Waiting, chosen: Option<&str>, around: &Around) -> Result<Opening, String> {
     let Around { closer, tell, .. } = around;
     let mut video: Option<Track> = None;
-    let mut audio: Option<Track> = None;
+    let mut audio: Option<(Track, Listener)> = None;
     let mut found: Option<(Picture, Option<Mastering>, i64)> = None;
     let mut heard = None;
     let mut packets = Vec::new();
     let mut pictures = 0;
     // When the first picture came, and the time of the last one so far.
     let (mut since, mut latest) = (Instant::now(), 0);
-    let mut unknown = Unknown::default();
     loop {
         match waiting.next(Duration::from_millis(50), closer)? {
             None => {}
@@ -305,19 +306,16 @@ fn opening(waiting: &Waiting, chosen: Option<&str>, around: &Around) -> Result<O
                 let list: Vec<String> = tracks.iter().map(|t| format!("{:?}", t.codec)).collect();
                 tell.step(format!("tracks: {}", list.join(", ")));
                 video = Some(tracks.iter().find(|t| t.codec.is_video()).ok_or("there's no picture")?.clone());
-                audio = sound::pick(&tracks, chosen).cloned();
-                let sounds: Vec<Track> = tracks.iter().filter(|t| sound::can_play(t.codec)).cloned().collect();
-                let playing = sounds.iter().position(|t| Some(t) == audio.as_ref());
+                let sounds: Vec<Track> = tracks.iter().filter(|t| !t.codec.is_video()).cloned().collect();
+                let picked = sound::pick(&tracks, chosen);
+                let playing = sounds.iter().position(|t| Some(t) == picked);
+                audio = picked.map(|track| (track.clone(), Listener::new(track.codec)));
                 tell.news(News::Sounds(sounds, playing));
-                if audio.is_none() && tracks.iter().any(|t| !t.codec.is_video()) {
-                    tell.step("this sound can't be decoded yet, so it plays without");
-                }
-                (found, heard, pictures, unknown) = (None, None, 0, Unknown::default());
+                (found, heard, pictures) = (None, None, 0);
                 waiting.done(packets.drain(..).map(|p: Packet| p.data.len()).sum());
             }
             Some(Item::Packet(packet)) => {
-                let is = |track: &Option<Track>| track.as_ref().is_some_and(|t| t.pid == packet.pid);
-                if is(&video) {
+                if video.as_ref().is_some_and(|t| t.pid == packet.pid) {
                     if found.is_none()
                         && let (Some(pts), Some(track)) = (packet.pts, &video)
                         && let Some(picture) = video::start(track.codec, &packet.data)
@@ -332,10 +330,12 @@ fn opening(waiting: &Waiting, chosen: Option<&str>, around: &Around) -> Result<O
                     }
                     pictures += 1;
                     latest = packet.pts.unwrap_or(latest).max(latest);
-                } else if is(&audio) {
-                    if let (None, Some(track)) = (heard, &audio) {
-                        heard = audio::describe(track.codec, &packet.data);
-                        unknown.add(&packet.data);
+                } else if let Some((track, listener)) = audio.as_mut().filter(|(t, _)| t.pid == packet.pid) {
+                    if heard.is_none() {
+                        heard = listener.hear(&packet.data);
+                        if let Some((codec, _)) = heard.filter(|(codec, _)| *codec != track.codec) {
+                            tell.step(format!("its sound is really {codec:?}"));
+                        }
                     }
                 } else {
                     waiting.done(packet.data.len());
@@ -350,47 +350,21 @@ fn opening(waiting: &Waiting, chosen: Option<&str>, around: &Around) -> Result<O
             if heard.is_none() && audio.is_some() && !quiet {
                 continue;
             }
-            let missing = audio.clone().filter(|_| heard.is_none());
-            if missing.is_some() {
+            let pid = audio.as_ref().map(|(track, _)| track.pid).filter(|_| heard.is_some());
+            let missing = audio.map(|(track, listener)| (track.pid, listener)).filter(|_| heard.is_none());
+            if let Some((_, listener)) = &missing {
                 let length = (latest - start) / 90;
-                tell.step(format!("no sound in the first {length} ms, so it starts without: {}", unknown.text()));
+                tell.step(format!("no sound in the first {length} ms, so it starts without: {}", listener.text()));
             }
-            let audio = audio.zip(heard);
             let format = Format {
                 video: video.codec,
                 picture,
                 mastering,
-                audio: audio.as_ref().map(|(track, sound)| (track.codec, *sound)),
+                audio: heard.map(|(codec, sound)| (if codec == Codec::AacLatm { Codec::Aac } else { codec }, sound)),
             };
-            let audio = audio.map(|(track, _)| track.pid);
-            return Ok(Opening { format, video: video.pid, audio, missing, start, packets });
+            let change = heard.and_then(|(codec, sound)| Change::of(codec, sound));
+            return Ok(Opening { format, video: video.pid, audio: pid, change, missing, start, packets });
         }
-    }
-}
-
-/// Sound that couldn't be recognised, to say in the log what it was like.
-#[derive(Default)]
-struct Unknown {
-    packets: usize,
-    bytes: usize,
-    first: Vec<u8>,
-}
-
-impl Unknown {
-    fn add(&mut self, data: &[u8]) {
-        if self.packets == 0 {
-            self.first = data[..data.len().min(16)].to_vec();
-        }
-        self.packets += 1;
-        self.bytes += data.len();
-    }
-
-    fn text(&self) -> String {
-        if self.packets == 0 {
-            return "none came".into();
-        }
-        let first: Vec<String> = self.first.iter().map(|byte| format!("{byte:02x}")).collect();
-        format!("{} packets of {} bytes, starting {}", self.packets, self.bytes, first.join(" "))
     }
 }
 
@@ -464,24 +438,22 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
     decoder.load(&opening.format, sender)?;
     tell.step("decoder asked for");
     let (mut video, mut audio) = (Queue::default(), Queue::default());
-    let mut mpeg = opening.format.audio.filter(|(codec, _)| *codec == Codec::MpegAudio).map(|(_, s)| Mpeg::new(s));
-    let mut missing = opening.missing;
+    let (mut change, mut missing) = (opening.change, opening.missing);
     let mut sort = |packet: Packet, video: &mut Queue, audio: &mut Queue| {
         let time = packet.pts.map(|pts| (pts - opening.start) * 100_000 / 9);
         if packet.pid == opening.video {
             video.push(time, packet.data, waiting);
         } else if Some(packet.pid) != opening.audio {
-            if let Some(track) = missing.take_if(|track| track.pid == packet.pid) {
-                match audio::describe(track.codec, &packet.data) {
-                    Some(_) => tell.news(News::SoundCame),
-                    None => missing = Some(track),
-                }
+            let known = missing.as_mut().filter(|(pid, _)| *pid == packet.pid).and_then(|(_, l)| l.hear(&packet.data));
+            if known.is_some() {
+                missing = None;
+                tell.news(News::SoundCame);
             }
             waiting.done(packet.data.len());
-        } else if let Some(mpeg) = &mut mpeg {
-            for (time, samples) in mpeg.decode(time, &packet.data) {
-                waiting.made(samples.len());
-                audio.push(Some(time), samples, waiting);
+        } else if let Some(change) = &mut change {
+            for (time, changed) in change.take(time, &packet.data) {
+                waiting.made(changed.len());
+                audio.push(Some(time), changed, waiting);
             }
             waiting.done(packet.data.len());
         } else {
