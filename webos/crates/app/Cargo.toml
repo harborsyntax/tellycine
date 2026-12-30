@@ -1,0 +1,16 @@
+[package]
+name = "tellycine"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+qrcodegen = "1.8"
+serde_json.workspace = true
+phone = { path = "../phone" }
+platform = { path = "../platform" }
+player = { path = "../player" }
+playlists = { path = "../playlists" }
+store = { path = "../store" }
+stream = { path = "../stream" }
+ui = { path = "../ui" }

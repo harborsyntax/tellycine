@@ -1,0 +1,114 @@
+name: webOS
+
+# Tests and builds the app for LG TVs (webos/). On main, it also publishes a release when the version in
+# webos/Cargo.toml hasn't been released yet: bump it in a PR, and the release is made when that merges.
+on:
+  push:
+    branches: [ "**" ]
+    paths: [ "webos/**", ".github/workflows/webos.yml" ]
+  pull_request:
+    paths: [ "webos/**", ".github/workflows/webos.yml" ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  # A release isn't stopped halfway.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+defaults:
+  run:
+    working-directory: webos
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SDL
+        run: sudo apt-get update -q && sudo apt-get install -yq libsdl2-dev
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Lint
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      - name: Tests
+        run: cargo test --locked
+
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: rustup toolchain install
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/webos-sdk
+          key: webos-sdk-${{ hashFiles('webos/tools/setup.sh') }}
+
+      - name: Get the webOS SDK
+        run: tools/setup.sh
+
+      - name: Build
+        run: tools/build.sh
+
+      - name: Upload the package
+        uses: actions/upload-artifact@v4
+        with:
+          name: tellycine-webos
+          path: webos/out/tellycine.ipk
+          if-no-files-found: error
+
+  release:
+    needs: [ check, build ]
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: tellycine-webos
+          path: webos/out
+
+      # Never the "latest" release: that's the Android app's, whose address TVs update from.
+      - name: Publish, if this version hasn't been
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          tag="webos-v$version"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "$tag has been released already; nothing to do."
+            exit 0
+          fi
+          package="tellycine-webos-v$version.ipk"
+          cat "release-notes/v$version.md" - > notes.md <<NOTES
+
+          ---
+
+          **Install:** this is for **rooted** LG TVs. [How to install it]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$tag/webos/README.md#installing). To update, install the new version over the old one: playlists, favourites and settings are kept.
+
+          The libraries it's made with, and their licences, are listed in \`LICENSES.txt\` in the package.
+
+          Tellycine does not provide any content.
+          NOTES
+          mv out/tellycine.ipk "$package"
+          sha256sum "$package" > "$package.sha256"
+          gh release create "$tag" "$package" "$package.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Tellycine for LG webOS v$version" --notes-file notes.md --latest=false

@@ -14,9 +14,11 @@
 </p>
 
 <p align="center">
-  An IPTV player for Android phones, tablets and TVs, built with a Material 3 UI.
+  An IPTV player for Android phones, tablets and TVs, built with a Material 3 UI, and a fast native Live TV app for LG TVs.
   <br><br>
   <a href="https://github.com/harborsyntax/tellycine/releases/latest"><b>Download the latest APK</b></a>
+  &nbsp;·&nbsp;
+  <a href="#lg-tvs-webos"><b>LG TVs (webOS)</b></a>
   &nbsp;·&nbsp;
   <a href="docs/Home.md"><b>Documentation</b></a>
   &nbsp;·&nbsp;
@@ -58,6 +60,18 @@ Tellycine is a player only. It doesn't provide any channels or content; you add 
   <img src="docs/images/screens/tv-guide.png" width="640" alt="Android TV guide">
 </p>
 
+## LG TVs (webOS)
+
+**Tellycine for webOS** is a separate app for rooted LG TVs. It's fully native, written in Rust rather than as a web app like most apps on LG TVs, with a focus on speed:
+
+- **Quick to open:** straight to the channel you last watched, with a picture about two seconds after opening the app.
+- **Quick to change channel:** the banner appears at once and the picture in about a second, played by the TV's own decoder in up to 4K HDR.
+- **Quick to browse:** a grid guide with the picture still playing in the corner, and a channel list over it, that keep up with thousands of channels.
+
+It's for Live TV so far, with a TV guide, favourites, several playlists (M3U and Xtream Codes) and adding them from your phone with a QR code.
+
+**[Download it](https://github.com/harborsyntax/tellycine/releases?q=webos)** · **[Installing and using it](webos/README.md)**
+
 ## Bugs and ideas
 
 Found a bug, or have an idea for a feature? Please [open an issue on GitHub](https://github.com/harborsyntax/tellycine/issues/new). Before you do, check whether [someone has already raised it](https://github.com/harborsyntax/tellycine/issues): if so, add a 👍 or your details there instead.
@@ -79,7 +93,7 @@ See the **[documentation](docs/Home.md)** for installation, adding playlists, ca
 ./gradlew :core:test :app:assembleDebug
 ```
 
-Requires JDK 17 and the Android SDK. See [Development](docs/Development.md) for architecture, releases and signing.
+Requires JDK 17 and the Android SDK. See [Development](docs/Development.md) for architecture, releases and signing. The webOS app is built separately: see [its README](webos/README.md#building).
 
 ## Credits
 

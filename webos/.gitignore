@@ -1,0 +1,5 @@
+/target/
+/out/
+# Playlists and test channels: their addresses hold logins.
+playlists.txt
+channels.txt
