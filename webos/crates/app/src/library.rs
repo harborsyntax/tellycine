@@ -3,10 +3,11 @@
 use crate::adding;
 use crate::channels::Mark;
 use crate::log;
+use crate::settings::Category;
 use phone::{Answer, Form};
 use platform::device::{self, now};
 use playlists::private::hide;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -72,6 +73,10 @@ enum Save {
     Favourite(Mark, bool),
     /// The sound track to play a channel with.
     Sound(Mark, String),
+    /// Hide some of a playlist's categories, or show them again.
+    Hidden(i64, Vec<String>, bool),
+    /// Tell the app of the channels there are, now that it's known which are hidden.
+    Tell,
     /// Forget a playlist.
     Remove(i64),
 }
@@ -93,6 +98,8 @@ pub struct Library {
     /// How many days of the guide to keep.
     pub days: i64,
     states: HashMap<i64, State>,
+    /// The categories that aren't shown, by playlist and name, however soon that's saved.
+    hidden: HashSet<(i64, String)>,
     /// How many playlists there are.
     count: usize,
     /// Whether any of it went wrong last time.
@@ -176,12 +183,15 @@ impl Library {
             again: false,
             days: guide::DAYS,
             states: HashMap::new(),
+            hidden: HashSet::new(),
             count: 0,
             failed: Arc::default(),
             saver: Some(saver),
         };
         library.read_files(beside).map_err(|e| format!("the playlists couldn't be saved: {e}"))?;
         library.count = library.store.playlists().map_err(|e| format!("the playlists couldn't be read: {e}"))?.len();
+        let hidden = library.store.hidden().map_err(|e| format!("the hidden categories couldn't be read: {e}"))?;
+        library.hidden = hidden.into_iter().collect();
         let days = library.store.setting(DAYS).ok().flatten();
         library.days = days.and_then(|days| days.parse().ok()).unwrap_or(guide::DAYS);
         if let Some(folder) = library.file.parent().filter(|folder| folder.is_absolute())
@@ -330,6 +340,38 @@ impl Library {
         self.save(Save::Sound(channel, sound));
     }
 
+    /// A playlist's categories, in its provider's order.
+    pub fn categories(&self, playlist: i64) -> Vec<Category> {
+        let all = self.store.categories(playlist).unwrap_or_else(|e| {
+            log!("the categories couldn't be read: {e}");
+            Vec::new()
+        });
+        let one = |(name, channels): (String, usize)| {
+            let key = (playlist, name);
+            Category { shown: !self.hidden.contains(&key), name: key.1, channels }
+        };
+        all.into_iter().map(one).collect()
+    }
+
+    /// Hides some of a playlist's categories, or shows them again. `tell` follows once they've all been
+    /// chosen, as reading thousands of channels again for each would take a while.
+    pub fn set_hidden(&mut self, playlist: i64, names: Vec<String>, on: bool) {
+        for name in &names {
+            let key = (playlist, name.clone());
+            if on {
+                self.hidden.insert(key)
+            } else {
+                self.hidden.remove(&key)
+            };
+        }
+        self.save(Save::Hidden(playlist, names, on));
+    }
+
+    /// Has the channels read again, to suit which categories are hidden now.
+    pub fn tell(&self) {
+        self.save(Save::Tell);
+    }
+
     /// Forgets a playlist, its channels and everything that goes with them. New channels follow.
     pub fn remove(&self, playlist: i64) {
         self.save(Save::Remove(playlist));
@@ -409,6 +451,8 @@ fn save(file: &Path, all: &Receiver<Save>, updates: &Sender<Update>) {
             Save::Setting(name, value) => store.set(name, value),
             Save::Favourite(channel, on) => store.set_favourite(channel.playlist, &channel.id, &channel.name, *on),
             Save::Sound(channel, sound) => store.set_sound(channel.playlist, &channel.id, sound),
+            Save::Hidden(playlist, names, on) => store.set_hidden(*playlist, names, *on),
+            Save::Tell => tell_channels(store, updates),
             Save::Remove(playlist) => {
                 store.remove(*playlist)?;
                 log!("playlist {playlist} removed");
@@ -424,6 +468,7 @@ fn save(file: &Path, all: &Receiver<Save>, updates: &Sender<Update>) {
                 Save::Setting(name, _) => name,
                 Save::Favourite(..) => "a favourite",
                 Save::Sound(..) => "a sound track",
+                Save::Hidden(..) | Save::Tell => "which categories are hidden",
                 Save::Remove(_) => "removing a playlist",
             };
             log!("{name} wasn't saved: {e}");

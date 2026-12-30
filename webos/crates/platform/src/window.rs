@@ -73,9 +73,10 @@ fn hint(name: &str, value: &str) {
 impl Window {
     /// Opens the window. Pixels left transparent show the video behind it.
     pub fn open(title: &str, width: i32, height: i32) -> Result<Window, String> {
-        // Back and Guide come to the app rather than the TV. Home, and holding Back to exit, stay
-        // the TV's, so there's always a way out.
+        // Back and Guide come to the app rather than the TV, and so does Exit, which is a held Back.
+        // Home stays the TV's, so there's always a way out.
         hint("SDL_WEBOS_ACCESS_POLICY_KEYS_BACK", "true");
+        hint("SDL_WEBOS_ACCESS_POLICY_KEYS_EXIT", "true");
         hint("SDL_WEBOS_ACCESS_POLICY_KEYS_GUIDE", "true");
         let title = CString::new(title).map_err(|e| e.to_string())?;
         // SAFETY: plain SDL calls in the order it asks for, each checked before the next.

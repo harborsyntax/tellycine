@@ -1,6 +1,7 @@
 //! What's on. Channels' programmes are read from the database on a thread of their own and kept in
 //! memory, so that nothing on screen ever waits for them.
 
+use crate::channels::Known;
 use crate::log;
 use platform::device;
 use std::collections::HashMap;
@@ -34,11 +35,18 @@ struct Held {
     used: u64,
 }
 
+enum Answer {
+    Schedule(Key, u32, Schedule),
+    Known(Known),
+}
+
 #[derive(Default)]
 pub struct Guide {
     held: HashMap<Key, Held>,
     wishes: Arc<(Mutex<Wishes>, Condvar)>,
-    answers: Option<Receiver<(Key, u32, Schedule)>>,
+    answers: Option<Receiver<Answer>>,
+    /// Which channels have programmes, until that's been taken.
+    known: Option<Known>,
     round: u32,
     turn: u64,
     waiting: bool,
@@ -61,8 +69,13 @@ impl Guide {
 
     /// Takes what's been read, and has these channels' programmes read next, in this order.
     pub fn want<'a>(&mut self, channels: impl Iterator<Item = &'a Channel>) {
-        for (key, round, schedule) in self.answers.iter().flat_map(Receiver::try_iter) {
-            self.held.insert(key, Held { schedule, round, used: self.turn });
+        for answer in self.answers.iter().flat_map(Receiver::try_iter) {
+            match answer {
+                Answer::Schedule(key, round, schedule) => {
+                    self.held.insert(key, Held { schedule, round, used: self.turn });
+                }
+                Answer::Known(known) => self.known = Some(known),
+            }
         }
         self.turn += 1;
         let mut wanted = Vec::new();
@@ -94,6 +107,11 @@ impl Guide {
         }
     }
 
+    /// Which channels have programmes, if that's been read since last time.
+    pub fn take_known(&mut self) -> Option<Known> {
+        self.known.take()
+    }
+
     /// Whether anything's still being read.
     pub fn waiting(&self) -> bool {
         self.waiting && self.answers.is_some()
@@ -117,7 +135,7 @@ fn key(channel: &Channel) -> Option<Key> {
     Some((channel.playlist, channel.guide_id.clone().filter(|id| !id.is_empty())?))
 }
 
-fn read(database: &Path, wishes: &(Mutex<Wishes>, Condvar), answers: &Sender<(Key, u32, Schedule)>) {
+fn read(database: &Path, wishes: &(Mutex<Wishes>, Condvar), answers: &Sender<Answer>) {
     let mut schedules = match Schedules::open(database) {
         Ok(schedules) => schedules,
         Err(e) => return log!("the guide couldn't be opened: {e}"),
@@ -126,6 +144,9 @@ fn read(database: &Path, wishes: &(Mutex<Wishes>, Condvar), answers: &Sender<(Ke
     device::give_way();
     let mut round = 0;
     let mut failed = false;
+    // Which channels have any is read after every new guide, once what's on screen has been.
+    let mut known = None;
+    let mut any = false;
     let (wishes, wake) = wishes;
     loop {
         let key = {
@@ -137,19 +158,39 @@ fn read(database: &Path, wishes: &(Mutex<Wishes>, Condvar), answers: &Sender<(Ke
                 }
                 if let Some(key) = wishes.wanted.pop() {
                     wishes.reading = Some(key.clone());
-                    break key;
+                    any = true;
+                    break Some(key);
+                }
+                if any && known != Some(round) {
+                    known = Some(round);
+                    break None;
                 }
                 wishes = wake.wait(wishes).unwrap_or_else(|e| e.into_inner());
             }
         };
-        let schedule = schedules.of(key.0, &key.1).unwrap_or_else(|e| {
+        let mut trouble = |schedules: &mut Schedules, e| {
             if !std::mem::replace(&mut failed, true) {
                 log!("the guide couldn't be read: {e}");
             }
             schedules.renew();
-            Vec::new()
-        });
-        let sent = answers.send((key, round, schedule.into()));
+        };
+        let answer = match key {
+            Some(key) => {
+                let schedule = schedules.of(key.0, &key.1).unwrap_or_else(|e| {
+                    trouble(&mut schedules, e);
+                    Vec::new()
+                });
+                Answer::Schedule(key, round, schedule.into())
+            }
+            None => match schedules.known() {
+                Ok(known) => Answer::Known(known),
+                Err(e) => {
+                    trouble(&mut schedules, e);
+                    continue;
+                }
+            },
+        };
+        let sent = answers.send(answer);
         wishes.lock().unwrap_or_else(|e| e.into_inner()).reading = None;
         if sent.is_err() {
             return;

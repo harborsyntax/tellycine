@@ -1,7 +1,7 @@
 //! The settings: what's on each page, and what the remote does there. How they look is in
 //! `settings_view`. Like `browse`, it knows nothing of the TV.
 
-use crate::browse::moved;
+use crate::browse::{moved, steps};
 use crate::library::{Part, State, crowd};
 use crate::times::{clock, day};
 use platform::keys::Key;
@@ -11,8 +11,9 @@ use store::Details;
 /// How long without a key before it closes, and with the page for phones open, which takes typing.
 const CLOSES: Duration = Duration::from_secs(5 * 60);
 const PHONE_CLOSES: Duration = Duration::from_secs(30 * 60);
-/// How many rows fit on the screen.
+/// How many rows fit on the screen, and of the categories, which are smaller.
 pub const ROWS: usize = 8;
+pub const TICKS: usize = 12;
 /// How many days of the guide can be kept.
 const DAYS: [i64; 5] = [1, 2, 3, 5, 7];
 
@@ -22,6 +23,8 @@ pub enum Page {
     Playlists,
     /// One playlist, by its id.
     Playlist(i64),
+    /// Which of its categories are shown.
+    Categories(i64),
     /// The address to open on a phone.
     Phone,
 }
@@ -33,6 +36,8 @@ enum Act {
     Days,
     WithTv,
     Nerds,
+    /// Shows or hides one of a playlist's categories, or all of them.
+    Show(i64, Option<usize>, bool),
     Refresh(i64),
     Remove(i64),
     Done,
@@ -45,6 +50,8 @@ pub struct Row {
     pub value: String,
     /// More about it, underneath.
     pub note: String,
+    /// For something that can be ticked, whether it is.
+    pub tick: Option<bool>,
     act: Act,
 }
 
@@ -54,15 +61,28 @@ pub enum Asked {
     Days(i64),
     WithTv(bool),
     Nerds(bool),
+    /// Show or hide one of a playlist's categories, by its place in the facts, or all of them.
+    Show(i64, Option<usize>, bool),
     Refresh(i64),
     Remove(i64),
     Closed,
+}
+
+/// One of a playlist's categories.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Category {
+    pub name: String,
+    /// How many channels are in it.
+    pub channels: usize,
+    pub shown: bool,
 }
 
 /// What there is to show.
 #[derive(Default)]
 pub struct Facts {
     pub playlists: Vec<(Details, State)>,
+    /// Those of the playlist whose page is open.
+    pub categories: Vec<Category>,
     pub days: i64,
     pub with_tv: bool,
     pub nerds: bool,
@@ -89,10 +109,12 @@ pub struct Settings {
     /// The playlist that's removed if OK is pressed again.
     sure: bool,
     touched: Instant,
+    /// Since when Up or Down has been held.
+    held: Instant,
 }
 
 fn row(name: &str, value: impl Into<String>, note: impl Into<String>, act: Act) -> Row {
-    Row { name: name.into(), value: value.into(), note: note.into(), act }
+    Row { name: name.into(), value: value.into(), note: note.into(), tick: None, act }
 }
 
 fn on_off(on: bool) -> &'static str {
@@ -133,7 +155,7 @@ fn about((playlist, state): &(Details, State), time: i64) -> Vec<String> {
 
 impl Settings {
     pub fn open(page: Page, now: Instant) -> Settings {
-        Settings { pages: vec![Place::new(page)], sure: false, touched: now }
+        Settings { pages: vec![Place::new(page)], sure: false, touched: now, held: now }
     }
 
     pub fn page(&self) -> Page {
@@ -149,11 +171,25 @@ impl Settings {
         self.pages.last().map_or(0, |place| place.top)
     }
 
+    /// The playlist that the page is about.
+    pub fn playlist(&self) -> Option<i64> {
+        match self.page() {
+            Page::Playlist(id) | Page::Categories(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// How many rows fit on the screen.
+    pub fn visible(&self) -> usize {
+        if matches!(self.page(), Page::Categories(_)) { TICKS } else { ROWS }
+    }
+
     pub fn title(&self, facts: &Facts) -> String {
         match self.page() {
             Page::Main => "Settings".into(),
             Page::Playlists => "Playlists".into(),
             Page::Phone => "Add from phone".into(),
+            Page::Categories(_) => "Categories to show".into(),
             Page::Playlist(id) => {
                 facts.playlists.iter().find(|(p, _)| p.id == id).map_or_else(String::new, |(p, _)| p.name.clone())
             }
@@ -162,7 +198,11 @@ impl Settings {
 
     /// What's said about the page, above its rows.
     pub fn about(&self, facts: &Facts) -> Vec<String> {
-        let Page::Playlist(id) = self.page() else { return Vec::new() };
+        let id = match self.page() {
+            Page::Playlist(id) => id,
+            Page::Categories(_) => return vec!["Only those with a tick are in the guide, lists and favourites".into()],
+            _ => return Vec::new(),
+        };
         let Some(playlist) = facts.playlists.iter().find(|(p, _)| p.id == id) else { return Vec::new() };
         let mut lines = vec![count(playlist.0.channels, "channel")];
         lines.extend(about(playlist, facts.time));
@@ -209,7 +249,23 @@ impl Settings {
                 } else {
                     ("Remove", "To change its login, add it again from your phone with the same name")
                 };
-                vec![row("Refresh now", "", refresh, Act::Refresh(id)), row(remove, "", note, Act::Remove(id))]
+                let (shown, all) = (facts.categories.iter().filter(|c| c.shown).count(), facts.categories.len());
+                let shown = if shown == all { "All".into() } else { format!("{} of {}", crowd(shown), crowd(all)) };
+                let which = "Choose which of its categories are in the guide and lists";
+                vec![
+                    row("Categories to show", shown, which, Act::Open(Page::Categories(id))),
+                    row("Refresh now", "", refresh, Act::Refresh(id)),
+                    row(remove, "", note, Act::Remove(id)),
+                ]
+            }
+            Page::Categories(id) => {
+                let all = [("Show all", true), ("Hide all", false)];
+                let all = all.map(|(name, on)| row(name, "", "", Act::Show(id, None, on)));
+                let one = |(i, category): (usize, &Category)| Row {
+                    tick: Some(category.shown),
+                    ..row(category.name.trim(), crowd(category.channels), "", Act::Show(id, Some(i), !category.shown))
+                };
+                all.into_iter().chain(facts.categories.iter().enumerate().map(one)).collect()
             }
             Page::Phone => vec![row("Done", "", "", Act::Done)],
         }
@@ -233,10 +289,19 @@ impl Settings {
         let rows = self.rows(facts);
         let at = self.at().min(rows.len().saturating_sub(1));
         let act = rows.get(at).map(|row| row.act);
+        let long = matches!(self.page(), Page::Categories(_));
+        if !repeat {
+            self.held = now;
+        }
         match (key, act) {
             (Key::Up | Key::Down, _) => {
                 self.sure = false;
-                self.set_at(moved(at, 1, key == Key::Down, repeat, rows.len()));
+                let by = if repeat && long { steps(now - self.held) } else { 1 };
+                self.set_at(moved(at, by, key == Key::Down, repeat, rows.len()));
+                None
+            }
+            (Key::ChannelUp | Key::ChannelDown, _) if long => {
+                self.set_at(moved(at, TICKS - 1, key == Key::ChannelDown, true, rows.len()));
                 None
             }
             _ if repeat => None,
@@ -266,6 +331,7 @@ impl Settings {
             }
             Act::WithTv => Some(Asked::WithTv(!facts.with_tv)),
             Act::Nerds => Some(Asked::Nerds(!facts.nerds)),
+            Act::Show(id, which, on) => Some(Asked::Show(id, which, on)),
             Act::Refresh(id) => Some(Asked::Refresh(id)),
             Act::Remove(_) if !self.sure => {
                 self.sure = true;
@@ -280,9 +346,10 @@ impl Settings {
     }
 
     fn set_at(&mut self, at: usize) {
+        let visible = self.visible();
         if let Some(place) = self.pages.last_mut() {
             place.at = at;
-            place.top = place.top.clamp((at + 1).saturating_sub(ROWS), at);
+            place.top = place.top.clamp((at + 1).saturating_sub(visible), at);
         }
     }
 
@@ -301,8 +368,10 @@ impl Settings {
 
     /// Whatever's shown has changed, so its rows may have too.
     pub fn changed(&mut self, facts: &Facts) {
-        let gone =
-            |page: &Page| matches!(page, Page::Playlist(id) if !facts.playlists.iter().any(|(p, _)| p.id == *id));
+        let gone = |page: &Page| {
+            matches!(page, Page::Playlist(id) | Page::Categories(id)
+                if !facts.playlists.iter().any(|(p, _)| p.id == *id))
+        };
         self.pages.retain(|place| !gone(&place.page));
         self.set_at(self.at().min(self.rows(facts).len().saturating_sub(1)));
     }
@@ -326,7 +395,9 @@ mod tests {
         let one = |id, name: &str| {
             (Details { id, name: name.into(), channels: 1200, refreshed: Some(0), guide: None }, State::default())
         };
-        Facts { playlists: vec![one(1, "One"), one(4, "Two")], days: 3, with_tv: false, nerds: true, time: 60 }
+        let category = |i: usize| Category { name: format!("c{i}"), channels: 1000 + i, shown: i != 3 };
+        let (playlists, categories) = (vec![one(1, "One"), one(4, "Two")], (0..40).map(category).collect());
+        Facts { playlists, categories, days: 3, with_tv: false, nerds: true, time: 60 }
     }
 
     struct Try {
@@ -385,12 +456,39 @@ mod tests {
     fn removing_a_playlist_takes_two_presses() {
         let mut t = Try::new(Page::Main);
         t.keys(&[Key::Ok, Key::Down, Key::Ok]);
-        assert_eq!(t.keys(&[Key::Ok]), Some(Asked::Refresh(4)));
+        assert_eq!(t.keys(&[Key::Down, Key::Ok]), Some(Asked::Refresh(4)));
         assert_eq!(t.keys(&[Key::Down, Key::Ok]), None);
         assert_eq!(t.on(), "Press OK again to remove it");
         t.keys(&[Key::Up, Key::Down]);
         assert_eq!(t.on(), "Remove");
         assert_eq!(t.keys(&[Key::Ok, Key::Ok]), Some(Asked::Remove(4)));
+        assert_eq!(t.settings.page(), Page::Playlists);
+    }
+
+    #[test]
+    fn categories_are_ticked_one_by_one_or_all_at_once() {
+        let mut t = Try::new(Page::Main);
+        t.keys(&[Key::Ok, Key::Down, Key::Ok]);
+        assert_eq!(t.settings.rows(&t.facts)[0].value, "39 of 40");
+        t.keys(&[Key::Ok]);
+        assert_eq!((t.settings.page(), t.on()), (Page::Categories(4), "Show all".into()));
+        assert_eq!(t.keys(&[Key::Ok]), Some(Asked::Show(4, None, true)));
+        assert_eq!(t.keys(&[Key::Down, Key::Ok]), Some(Asked::Show(4, None, false)));
+        assert_eq!(t.keys(&[Key::Down, Key::Ok]), Some(Asked::Show(4, Some(0), false)));
+        assert_eq!(t.keys(&[Key::Down, Key::Down, Key::Down, Key::Ok]), Some(Asked::Show(4, Some(3), true)));
+        // There can be hundreds, so it goes by the page, and faster the longer it's held.
+        t.keys(&[Key::ChannelDown]);
+        assert_eq!((t.settings.at(), t.settings.top()), (5 + TICKS - 1, 5));
+        t.keys(&[Key::Down]);
+        t.now += Duration::from_secs(3);
+        t.settings.key(Key::Down, true, &t.facts, t.now);
+        assert_eq!(t.settings.at(), 5 + TICKS + 4);
+        assert_eq!(t.keys(&[Key::Left]), None);
+        assert_eq!((t.settings.page(), t.settings.at()), (Page::Playlist(4), 0));
+        // It goes with its playlist too.
+        t.keys(&[Key::Ok]);
+        t.facts.playlists.pop();
+        t.settings.changed(&t.facts);
         assert_eq!(t.settings.page(), Page::Playlists);
     }
 

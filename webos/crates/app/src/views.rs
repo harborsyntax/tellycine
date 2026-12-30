@@ -2,7 +2,9 @@
 //! them for the pointer.
 
 use crate::browse::{Browse, Choice, GUIDE_ROWS, Item, LIST_ROWS, MENU_ROWS, Options, View, WINDOW, World};
+use crate::channels::List;
 use crate::guide::{Programme, Schedule};
+use crate::library::crowd;
 use crate::look::{
     ACCENT, BACK, CHIP, FAINT, FAINT_ON_LIT, LATER, LEFT, LIT, ON_LIT, ON_NOW, RIGHT, SHADE, SOLID, TEXT, UNKNOWN,
 };
@@ -37,6 +39,9 @@ const TINY: Style = Style::regular(22.0);
 
 /// What a programme's highlight or gap says when nothing's known.
 const NOTHING: &str = "No information";
+
+const ARRANGE: &str = "Sort and filter";
+const BY_NAME: &str = "A–Z";
 
 /// A channel's row.
 #[derive(Clone, Debug, PartialEq)]
@@ -78,8 +83,21 @@ struct GuideShown {
 
 #[derive(Clone, Debug, PartialEq)]
 struct MenuShown {
-    /// How far down each is, its name, what goes beside it, and whether it's highlighted and in use.
-    rows: Vec<(f32, String, String, bool, bool)>,
+    title: &'static str,
+    rows: Vec<Line>,
+}
+
+/// A row of the menu.
+#[derive(Clone, Debug, PartialEq)]
+struct Line {
+    /// As in `Row`.
+    place: f32,
+    name: String,
+    beside: String,
+    lit: bool,
+    used: bool,
+    /// Whether it's a different kind of thing from the one above.
+    apart: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -129,6 +147,31 @@ fn times(programme: &Programme, time: i64) -> String {
 
 pub fn title(programme: &Programme) -> &str {
     if programme.title.is_empty() { "No title" } else { &programme.title }
+}
+
+/// What a row of the menu says, what's beside it, and whether it's in use.
+fn line(choice: Choice, list: List, w: World) -> (String, String, bool) {
+    let arranged = w.channels.arranged();
+    let sort = |what: &str, by_name| (what.to_owned(), if by_name { BY_NAME } else { "Provider order" }.into(), false);
+    match choice {
+        Choice::Settings => ("Settings".into(), String::new(), false),
+        Choice::Playlist(playlist, count) => {
+            let name = playlist.map_or(Some("All playlists"), |id| w.channels.playlist(id)).unwrap_or_default();
+            (name.into(), crowd(count), playlist == list.playlist)
+        }
+        Choice::Arrange => {
+            let on = [
+                (arranged.categories_by_name || arranged.channels_by_name, BY_NAME),
+                (arranged.with_guide, "filtered"),
+            ];
+            let on: Vec<&str> = on.into_iter().filter(|(on, _)| *on).map(|(_, name)| name).collect();
+            (ARRANGE.into(), on.join(", "), false)
+        }
+        Choice::List(own, count) => (w.channels.name(own).into(), crowd(count), own == list),
+        Choice::CategoriesByName => sort("Categories", arranged.categories_by_name),
+        Choice::ChannelsByName => sort("Channels", arranged.channels_by_name),
+        Choice::WithGuide => ("Only with a guide".into(), if arranged.with_guide { "On" } else { "Off" }.into(), false),
+    }
 }
 
 impl Shown {
@@ -189,16 +232,18 @@ impl Shown {
         }
         if let Some(menu) = &browse.menu {
             let first = menu.top.at as usize;
-            let rows = (first..(first + MENU_ROWS + 1).min(menu.lists.len())).map(|i| {
-                let (place, lit) = (i as f32 - menu.top.at, i == menu.at);
-                let Choice::List(list, count) = menu.lists[i] else {
-                    return (place, "Settings".into(), String::new(), lit, false);
-                };
-                let beside = w.channels.from(list).map_or_else(|| count.to_string(), str::to_owned);
-                let name = w.channels.name(list).to_owned();
-                (place, name, beside, lit, list == browse.list)
+            let rows = (first..(first + MENU_ROWS + 1).min(menu.choices.len())).map(|i| {
+                let choice = menu.choices[i];
+                let (name, beside, used) = line(choice, browse.list, w);
+                let above = i.checked_sub(1).map(|above| menu.choices[above]);
+                let apart = matches!(
+                    (above, choice),
+                    (Some(Choice::Settings), _) | (Some(Choice::Playlist(..)), Choice::Arrange)
+                );
+                Line { place: i as f32 - menu.top.at, name, beside, lit: i == menu.at, used, apart }
             });
-            out.menu = Some(MenuShown { rows: rows.collect() });
+            let title = if menu.arranging { ARRANGE } else { "Categories" };
+            out.menu = Some(MenuShown { title, rows: rows.collect() });
         }
         if let Some(Options { channel, programme, items, at }) = &browse.options {
             out.options = Some(OptionsShown {
@@ -276,15 +321,18 @@ impl ListShown {
 impl MenuShown {
     fn draw(&self, canvas: &mut Canvas) {
         canvas.fill([0.0, 0.0, MENU_WIDTH, 1080.0], SOLID);
-        canvas.text(LEFT, 86.0, HEAD, TEXT, "Categories");
+        canvas.text(LEFT, 86.0, HEAD, TEXT, self.title);
         canvas.clip(Some([0.0, MENU_TOP - 6.0, MENU_WIDTH, 1086.0 - MENU_TOP]));
-        for (place, name, beside, lit, used) in &self.rows {
+        for Line { place, name, beside, lit, used, apart } in &self.rows {
             let y = MENU_TOP + place * MENU_PITCH;
+            let right = MENU_WIDTH - 44.0;
+            if *apart {
+                canvas.fill([LEFT, y - 2.0, right - LEFT, 2.0], CHIP);
+            }
             if *lit {
                 canvas.round([LEFT - 24.0, y + 1.0, MENU_WIDTH - LEFT, MENU_PITCH - 4.0], 12.0, LIT);
             }
-            let right = MENU_WIDTH - 44.0;
-            let beside = canvas.shorten(TINY, beside, 150.0);
+            let beside = canvas.shorten(TINY, beside, 180.0);
             let faint = if *lit { FAINT_ON_LIT } else { FAINT };
             let width = canvas.text_before(right, y + 42.0, TINY, faint, &beside);
             let name = canvas.shorten(PLAIN, name, right - width - 24.0 - LEFT);

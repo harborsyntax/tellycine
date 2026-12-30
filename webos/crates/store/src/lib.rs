@@ -15,7 +15,7 @@ use std::path::Path;
 use stream::http::Source;
 
 /// Added to only at the end: each is run once, in order.
-const VERSIONS: [&str; 3] = [
+const VERSIONS: [&str; 4] = [
     "
     CREATE TABLE playlists (
         id INTEGER PRIMARY KEY,
@@ -88,6 +88,14 @@ const VERSIONS: [&str; 3] = [
         id TEXT NOT NULL,
         sound TEXT NOT NULL,
         PRIMARY KEY (playlist, id)
+    ) WITHOUT ROWID;
+",
+    "
+    -- Categories that aren't shown. By name, which is what stays the same when a playlist's refreshed.
+    CREATE TABLE hidden_categories (
+        playlist INTEGER NOT NULL REFERENCES playlists ON DELETE CASCADE,
+        name TEXT NOT NULL,
+        PRIMARY KEY (playlist, name)
     ) WITHOUT ROWID;
 ",
 ];
@@ -165,13 +173,15 @@ pub struct Category {
     pub name: String,
 }
 
-/// Every channel, playlist by playlist, each in its provider's order.
+/// Every channel that's shown, playlist by playlist, each in its provider's order.
 #[derive(Clone, Default)]
 pub struct Lineup {
     /// The playlists' ids and names.
     pub playlists: Vec<(i64, String)>,
     pub categories: Vec<Category>,
     pub channels: Vec<Channel>,
+    /// How many channels are in categories that aren't shown.
+    pub hidden: usize,
 }
 
 pub struct Store(Connection);
@@ -357,10 +367,16 @@ impl Store {
     pub fn lineup(&self) -> Result<Lineup> {
         let mut out = Lineup::default();
         let mut categories = self.0.prepare("SELECT name FROM categories WHERE playlist = ? ORDER BY position")?;
+        // Playlists without numbers of their own are numbered in order, whatever's hidden.
         let mut channels = self.0.prepare(
-            "SELECT id, name, number, category, address, user_agent, referrer, guide_id FROM channels
-             WHERE playlist = ? ORDER BY position",
+            "SELECT id, name,
+                 iif(EXISTS (SELECT 1 FROM channels WHERE playlist = ?1 AND number IS NOT NULL), number, position + 1),
+                 category, address, user_agent, referrer, guide_id
+             FROM channels WHERE playlist = ?1 AND (category IS NULL OR category NOT IN (
+                 SELECT position FROM categories JOIN hidden_categories USING (playlist, name) WHERE playlist = ?1
+             )) ORDER BY position",
         )?;
+        let mut count = self.0.prepare("SELECT count(*) FROM channels WHERE playlist = ?")?;
         for playlist in self.playlists()? {
             let first = out.categories.len();
             for name in categories.query_map([playlist.id], |row| row.get(0))? {
@@ -382,9 +398,12 @@ impl Store {
                     },
                 })
             })?;
+            let before = out.channels.len();
             for channel in found {
                 out.channels.push(channel?);
             }
+            let all: usize = count.query_row([playlist.id], |row| row.get(0))?;
+            out.hidden += all - (out.channels.len() - before);
             out.playlists.push((playlist.id, playlist.name));
         }
         Ok(out)
@@ -406,6 +425,37 @@ impl Store {
             self.0.execute(remove, params![playlist, id, name])?;
         }
         Ok(())
+    }
+
+    /// A playlist's categories that have channels, in its provider's order, and how many each has.
+    pub fn categories(&self, playlist: i64) -> Result<Vec<(String, usize)>> {
+        let mut query = self.0.prepare(
+            "SELECT name, count(*) FROM (SELECT category FROM channels WHERE playlist = ?1) AS c
+             JOIN categories ON playlist = ?1 AND position = c.category GROUP BY name ORDER BY min(position)",
+        )?;
+        query.query_map([playlist], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+    }
+
+    /// The categories that aren't shown: their playlists and names.
+    pub fn hidden(&self) -> Result<Vec<(i64, String)>> {
+        let mut query = self.0.prepare("SELECT playlist, name FROM hidden_categories")?;
+        query.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?.collect()
+    }
+
+    /// Hides some of a playlist's categories, or shows them again.
+    pub fn set_hidden(&mut self, playlist: i64, names: &[String], on: bool) -> Result<()> {
+        let change = self.0.transaction()?;
+        {
+            let mut set = change.prepare(if on {
+                "INSERT OR IGNORE INTO hidden_categories (playlist, name) VALUES (?, ?)"
+            } else {
+                "DELETE FROM hidden_categories WHERE playlist = ? AND name = ?"
+            })?;
+            for name in names {
+                set.execute(params![playlist, name])?;
+            }
+        }
+        change.commit()
     }
 
     /// The sound tracks chosen: their channels' playlists and ids, and which.
@@ -511,6 +561,27 @@ mod tests {
         assert!(store.sounds().unwrap().is_empty());
         // Its id isn't used again.
         assert_eq!(store.add(&named("Two", "http://two"), &fetched(&["a"]), 7).unwrap(), 2);
+    }
+
+    #[test]
+    fn hidden_categories_stay_hidden_through_refreshes() {
+        let mut store = Store::in_memory().unwrap();
+        let mut unnumbered = fetched(&["a", "b", "c", "d"]);
+        unnumbered.channels.iter_mut().for_each(|c| c.number = None);
+        store.add(&named("One", "http://one"), &unnumbered, 7).unwrap();
+        store.add(&named("Two", "http://two"), &fetched(&["e", "f"]), 7).unwrap();
+        store.set_hidden(1, &["News".into(), "Gone".into()], true).unwrap();
+        assert_eq!(names(&store), ["b", "d", "e", "f"]);
+        // The numbers are what they were with everything shown.
+        let numbers = |store: &Store| store.lineup().unwrap().channels.iter().map(|c| c.number).collect::<Vec<_>>();
+        assert_eq!(numbers(&store), [Some(2), Some(4), Some(101), Some(102)]);
+        store.refreshed(1, &fetched(&["g", "h", "i"]), 8).unwrap();
+        assert_eq!((names(&store), store.lineup().unwrap().hidden), (["h", "e", "f"].map(str::to_owned).to_vec(), 2));
+        assert_eq!(store.categories(1).unwrap(), [("News".to_owned(), 2), ("Sport".to_owned(), 1)]);
+        store.set_hidden(1, &["News".into()], false).unwrap();
+        assert_eq!((names(&store).len(), store.hidden().unwrap()), (5, vec![(1, "Gone".to_owned())]));
+        store.remove(1).unwrap();
+        assert!(store.hidden().unwrap().is_empty());
     }
 
     #[test]

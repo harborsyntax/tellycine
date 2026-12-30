@@ -149,6 +149,17 @@ fn guide(programmes: &[(&str, i64, &str)]) -> String {
 }
 
 #[test]
+fn channels_with_programmes_are_known() {
+    let mut t = Try::new("known");
+    let known = |t: &Try| Schedules::open(&t.folder.join("test.db")).unwrap().known().unwrap();
+    t.playlist(&["/a.xml"], &["bbc.uk", "by name", "nothing"]);
+    assert!(known(&t).is_empty());
+    t.serve("/a.xml", guide(&[("BBC.uk", 0, "Now"), ("X1", 5, "Matched"), ("other", 0, "Someone else's")]), None);
+    t.imported(NOW);
+    assert_eq!(known(&t), [(1, "bbc.uk".to_owned()), (1, "by name".to_owned())].into());
+}
+
+#[test]
 fn a_guide_is_kept_for_the_playlists_channels_from_a_while_ago_to_a_few_days_ahead() {
     let mut t = Try::new("kept");
     t.playlist(&["/a.xml"], &["bbc.uk", "by name", "nothing"]);

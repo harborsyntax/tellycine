@@ -7,7 +7,7 @@ The first time it opens, the app shows a code to scan. That opens a page on your
 
 Later, that's under **Settings**, with everything else about playlists:
 
-- **Playlists:** how each is doing, **Refresh now** and **Remove**.
+- **Playlists:** how each is doing, **Categories to show**, **Refresh now** and **Remove**. A category without a tick is hidden everywhere: the guide, lists, favourites, and changing channel by number or CH+ and CH−. It stays hidden when the playlist's refreshed, and new categories are shown.
 - **Add from phone.** The page only works while its address is on the TV.
 - **Keep the guide for** 1 to 7 days.
 - **Start with the TV:** puts the app on the TV's list of inputs, so the TV can come back on to it. Not yet tried on a TV.
@@ -39,6 +39,9 @@ With its own guide = http://example.com:8080 me secret http://example.com/guide.
 | Numbers | Goes to that channel, after a pause or OK | The same |
 | Blue | Back to the previous channel | |
 | Back | Closes the banner, then opens the guide | Categories, then twice to leave. Closes the channel list |
+| Back, held | Twice to leave | Back to the picture, from anywhere in them or the settings |
+
+The categories start with the playlists, if there's more than one. Choose one for just its own categories and channels. In **All playlists**, categories with the same name are one. **Sort and filter** puts the categories, the channels or both in order of name, and can leave out channels that have nothing in the guide. CH+ and CH− go through channels in the same order. It's all remembered.
 
 A sound track is remembered for its channel.
 

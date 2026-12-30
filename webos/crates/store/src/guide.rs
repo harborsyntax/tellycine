@@ -11,7 +11,7 @@ use playlists::matcher::Matcher;
 pub use playlists::xmltv::Programme;
 use playlists::xmltv::{self, Guide};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -524,6 +524,21 @@ impl Schedules {
         let db = Connection::open_with_flags(self.folder.join(file), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.busy_timeout(Duration::from_secs(5))?;
         Ok(Some(db))
+    }
+
+    /// The channels that have programmes, by their playlists and names in the guides.
+    pub fn known(&mut self) -> Result<HashSet<(i64, String)>> {
+        let mut known = HashSet::new();
+        for playlist in self.store.playlists()? {
+            let Some(db) = self.guide(playlist.id)? else { continue };
+            let mut query = db.prepare(
+                "SELECT name FROM channels WHERE EXISTS (SELECT 1 FROM programmes WHERE channel = channels.id)",
+            )?;
+            for name in query.query_map([], |row| row.get(0))? {
+                known.insert((playlist.id, name?));
+            }
+        }
+        Ok(known)
     }
 
     /// Everything that's known to be on a channel, in order, and none of it overlapping.

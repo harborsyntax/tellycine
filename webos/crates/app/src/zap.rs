@@ -2,7 +2,7 @@
 //! meanwhile. It knows nothing of the TV, so it can be tested with made-up times.
 
 use crate::browse::View;
-use crate::channels::{Channels, List, Mark};
+use crate::channels::{Arranged, Channels, Known, List, Mark};
 use platform::keys::Key;
 use std::time::{Duration, Instant};
 use store::{Channel, Lineup};
@@ -59,9 +59,9 @@ pub struct Zap {
 impl Zap {
     pub fn new(channels: Channels, now: Instant) -> Zap {
         Zap {
-            members: channels.members(List::All),
+            members: channels.members(List::ALL),
             channels,
-            list: List::All,
+            list: List::ALL,
             browsing: false,
             current: None,
             at: 0,
@@ -120,6 +120,26 @@ impl Zap {
         self.set_list(self.list);
     }
 
+    /// Sorts and filters the lists.
+    pub fn arrange(&mut self, arranged: Arranged) {
+        self.channels.arrange(arranged);
+        self.set_list(self.list);
+    }
+
+    /// Takes which channels have programmes.
+    pub fn set_known(&mut self, known: Known) {
+        self.channels.set_known(known);
+        self.set_list(self.list);
+    }
+
+    /// How many of the list's channels come before the current one, and how many up to it. They're the
+    /// same if it isn't in the list.
+    fn place(&self) -> (usize, usize) {
+        let order = |at: &usize| self.channels.order(*at);
+        let here = order(&self.at);
+        (self.members.partition_point(|at| order(at) < here), self.members.partition_point(|at| order(at) <= here))
+    }
+
     pub fn current(&self) -> Option<&Channel> {
         self.current.as_ref()
     }
@@ -135,11 +155,9 @@ impl Zap {
 
     /// The channels next to this one in the list, nearest first.
     pub fn neighbours(&self, each_way: usize) -> impl Iterator<Item = &Channel> {
-        let (count, next) = (self.members.len(), self.members.partition_point(|at| *at <= self.at));
-        let ways = (0..each_way.min(count)).flat_map(move |i| {
-            let before = self.members.partition_point(|at| *at < self.at);
-            [(next + i) % count, (before + count - 1 - i % count) % count]
-        });
+        let (count, (before, next)) = (self.members.len(), self.place());
+        let ways =
+            (0..each_way.min(count)).flat_map(move |i| [(next + i) % count, (before + count - 1 - i % count) % count]);
         ways.filter_map(|i| self.channels.get(self.members[i]))
     }
 
@@ -161,7 +179,7 @@ impl Zap {
     fn go(&mut self, at: usize, now: Instant) -> Option<Action> {
         self.show(at, now)?;
         if !self.channels.contains(self.list, at) {
-            self.set_list(self.channels.home(at));
+            self.set_list(self.channels.home(at, self.list));
         }
         self.open(now)
     }
@@ -199,10 +217,11 @@ impl Zap {
     /// stop.
     fn step(&mut self, forwards: bool, repeat: bool, now: Instant) -> Option<Action> {
         // Works from a channel that isn't in the list too.
+        let (before, after) = self.place();
         let next = if forwards {
-            self.members.get(self.members.partition_point(|at| *at <= self.at)).or(self.members.first())
+            self.members.get(after).or(self.members.first())
         } else {
-            self.members[..self.members.partition_point(|at| *at < self.at)].last().or(self.members.last())
+            self.members[..before].last().or(self.members.last())
         };
         let at = *next?;
         let quick = repeat || self.moved.is_some_and(|last| now - last < QUICK);
@@ -219,7 +238,7 @@ impl Zap {
     fn numbered(&self, number: i64) -> Option<usize> {
         let here = self.current.as_ref().map(|c| c.playlist);
         let mut others = None;
-        for (i, _) in self.channels.numbers().iter().enumerate().filter(|(_, n)| **n == Some(number)) {
+        for (i, _) in self.channels.numbers().enumerate().filter(|(_, n)| *n == Some(number)) {
             if self.channels.get(i).map(|c| c.playlist) == here {
                 return Some(i);
             }
@@ -257,14 +276,21 @@ impl Zap {
         matches!(key, Key::Digit(_)) || (!self.typed.is_empty() && matches!(key, Key::Ok | Key::Back))
     }
 
-    /// Back, with nothing left to close: leaves if it's pressed again.
-    pub fn leave(&mut self, now: Instant) -> Option<Action> {
-        if self.back.is_some_and(|last| now - last < MESSAGE) {
+    /// Back, with nothing left to close: leaves if it's pressed again, or held again if it was held.
+    pub fn leave(&mut self, held: bool, now: Instant) -> Option<Action> {
+        // Holding it again takes longer.
+        let (how, long) = if held { ("Hold", 2 * MESSAGE) } else { ("Press", MESSAGE) };
+        if self.back.is_some_and(|last| now - last < long) {
             return Some(Action::Leave);
         }
         self.back = Some(now);
-        self.message = Some(("Press Back again to leave Tellycine".into(), now + MESSAGE));
+        self.message = Some((format!("{how} Back again to leave Tellycine"), now + long));
         None
+    }
+
+    /// Forgets a number that's being typed.
+    pub fn stop_typing(&mut self) {
+        self.typed.clear();
     }
 
     pub fn key(&mut self, key: Key, repeat: bool, now: Instant) -> Option<Action> {
@@ -283,12 +309,9 @@ impl Zap {
                 self.typed_at = now;
                 let typed: i64 = self.typed.parse().unwrap_or(0);
                 let longer =
-                    |n: &i64| std::iter::successors(Some(n / 10), |n| Some(n / 10)).take(18).any(|n| n == typed);
-                let more = if typed == 0 {
-                    self.typed.len() < 4
-                } else {
-                    self.channels.numbers().iter().flatten().any(longer)
-                };
+                    |n: i64| std::iter::successors(Some(n / 10), |n| Some(n / 10)).take(18).any(|n| n == typed);
+                let more =
+                    if typed == 0 { self.typed.len() < 4 } else { self.channels.numbers().flatten().any(longer) };
                 if more { None } else { self.enter(now) }
             }
             Key::Ok if !self.typed.is_empty() => self.enter(now),
@@ -311,7 +334,7 @@ impl Zap {
                 } else if any {
                     return Some(Action::Browse(View::Guide));
                 } else {
-                    return self.leave(now);
+                    return self.leave(false, now);
                 }
                 None
             }
@@ -389,7 +412,8 @@ impl Zap {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::channels::tests::lineup;
+    use crate::channels::Kind;
+    use crate::channels::tests::{category, lineup};
 
     struct Try {
         zap: Zap,
@@ -530,7 +554,7 @@ mod tests {
     #[test]
     fn up_and_down_stay_in_the_list_a_channel_was_chosen_from() {
         let mut t = Try::new();
-        let action = t.zap.watch(2, List::Category(2), t.at(500));
+        let action = t.zap.watch(2, category(2), t.at(500));
         t.did(action);
         for (ms, key, name) in
             [(1000, Key::ChannelUp, "d"), (2000, Key::ChannelUp, "c"), (3000, Key::Down, "d"), (4000, Key::Down, "c")]
@@ -542,13 +566,13 @@ mod tests {
         assert_eq!(near, ["d", "d"]);
         // A number from elsewhere takes the list with it.
         t.key(5000, Key::Digit(2));
-        assert_eq!((t.name(), t.zap.list()), ("b", List::Category(0)));
+        assert_eq!((t.name(), t.zap.list()), ("b", category(0)));
         t.key(6000, Key::ChannelUp);
         assert_eq!(t.name(), "a");
         // A favourite that isn't one any more is still where up and down start from.
         t.zap.set_favourite(0, true);
         t.zap.set_favourite(4, true);
-        t.zap.set_list(List::Favourites);
+        t.zap.set_list(List { playlist: None, kind: Kind::Favourites });
         t.zap.set_favourite(0, false);
         t.key(7000, Key::ChannelDown);
         assert_eq!(t.name(), "e");
@@ -610,28 +634,51 @@ mod tests {
         assert_eq!(t.key(1000, Key::Back), None);
         assert_eq!(t.zap.opacity(t.at(1000)), 0.0);
         assert_eq!(t.key(2000, Key::Back), Some(Action::Browse(View::Guide)));
-        assert_eq!(t.zap.leave(t.at(3000)), None);
+        assert_eq!(t.zap.leave(false, t.at(3000)), None);
         assert!(t.zap.message().is_some());
         // Too late, so it asks again.
-        assert_eq!(t.zap.leave(t.at(6000)), None);
-        assert_eq!(t.zap.leave(t.at(7000)), Some(Action::Leave));
+        assert_eq!(t.zap.leave(false, t.at(6000)), None);
+        assert_eq!(t.zap.leave(false, t.at(7000)), Some(Action::Leave));
         t.until(7000);
         assert_eq!(t.key(7000, Key::Digit(1)), None);
         t.key(7100, Key::Back);
         assert_eq!(t.zap.typed(), None);
+        // Held, there's longer to do it again.
+        assert_eq!(t.zap.leave(true, t.at(10_000)), None);
+        assert_eq!(t.zap.message(), Some("Hold Back again to leave Tellycine"));
+        assert_eq!(t.zap.leave(true, t.at(13_000)), Some(Action::Leave));
+    }
+
+    #[test]
+    fn channels_change_in_the_order_theyre_listed() {
+        let mut t = Try::new();
+        let mut new = lineup();
+        for (channel, name) in new.channels.iter_mut().zip(["m", "z", "b", "y", "a", "c"]) {
+            channel.name = name.into();
+        }
+        t.zap.set_lineup(new);
+        t.zap.arrange(Arranged { channels_by_name: true, ..Arranged::default() });
+        for (ms, key, name) in [(1000, Key::ChannelUp, "y"), (2000, Key::Up, "z"), (3000, Key::Up, "a")] {
+            t.key(ms, key);
+            assert_eq!(t.name(), name);
+        }
+        let near: Vec<&str> = t.zap.neighbours(1).map(|c| c.name.as_str()).collect();
+        assert_eq!(near, ["b", "z"]);
+        t.key(4000, Key::Down);
+        assert_eq!(t.name(), "z");
     }
 
     #[test]
     fn a_refreshed_playlist_keeps_the_channel() {
         let mut t = Try::new();
-        let action = t.zap.watch(2, List::Category(2), t.at(1000));
+        let action = t.zap.watch(2, category(2), t.at(1000));
         t.did(action);
         let mut new = lineup();
         new.channels.remove(0);
         // As its address had a new code in it, which M3U channels are known by.
         new.channels[1].id = "new".into();
         t.zap.set_lineup(new.clone());
-        assert_eq!((t.name(), t.zap.number(), t.zap.list()), ("c", Some(12), List::Category(2)));
+        assert_eq!((t.name(), t.zap.number(), t.zap.list()), ("c", Some(12), category(2)));
         t.key(2000, Key::Up);
         assert_eq!(t.name(), "d");
         // Gone altogether, it plays on.

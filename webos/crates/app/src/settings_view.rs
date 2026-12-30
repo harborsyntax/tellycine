@@ -1,7 +1,7 @@
 //! How the settings look, and what's where on them for the pointer.
 
-use crate::look::{ACCENT, FAINT, FAINT_ON_LIT, LATER, LEFT, LIT, ON_LIT, SHADE, SOLID, TEXT};
-use crate::settings::{Facts, Page, ROWS, Row, Settings};
+use crate::look::{ACCENT, CHIP, FAINT, FAINT_ON_LIT, LATER, LEFT, LIT, ON_LIT, SHADE, SOLID, TEXT};
+use crate::settings::{Facts, Page, Row, Settings};
 use platform::keys::Key;
 use qrcodegen::{QrCode, QrCodeEcc};
 use std::rc::Rc;
@@ -13,6 +13,8 @@ const RIGHT: f32 = WIDTH - 60.0;
 const TOP: f32 = 132.0;
 const LINE: f32 = 40.0;
 const PITCH: f32 = 104.0;
+/// For a category's row.
+const SHORT: f32 = 66.0;
 
 /// The square with the code in it, where the rest starts beside it, and where the page's button is.
 const CODE: [f32; 4] = [LEFT, 140.0, 400.0, 400.0];
@@ -53,6 +55,8 @@ pub struct SettingsShown {
     rows: Vec<Row>,
     at: usize,
     top: usize,
+    visible: usize,
+    pitch: f32,
     phone: Option<PhoneShown>,
     footer: Option<&'static str>,
 }
@@ -60,6 +64,10 @@ pub struct SettingsShown {
 /// Where the first row is, below so many lines.
 fn first_row(about: usize) -> f32 {
     TOP + if about > 0 { LINE * about as f32 + 24.0 } else { 0.0 }
+}
+
+fn pitch(page: Page) -> f32 {
+    if matches!(page, Page::Categories(_)) { SHORT } else { PITCH }
 }
 
 impl SettingsShown {
@@ -70,6 +78,8 @@ impl SettingsShown {
             rows: settings.rows(facts),
             at: settings.at(),
             top: settings.top(),
+            visible: settings.visible(),
+            pitch: pitch(settings.page()),
             phone: phone.filter(|_| settings.page() == Page::Phone),
             footer: (settings.page() == Page::Main).then_some(concat!("Tellycine ", env!("CARGO_PKG_VERSION"))),
         }
@@ -90,8 +100,10 @@ impl SettingsShown {
             canvas.text(LEFT, TOP + 26.0 + i as f32 * LINE, SMALL, FAINT, &line);
         }
         let y = first_row(self.about.len());
-        for (i, row) in self.rows.iter().enumerate().skip(self.top).take(ROWS) {
-            draw_row(canvas, row, y + (i - self.top) as f32 * PITCH, i == self.at);
+        for (i, row) in self.rows.iter().enumerate().skip(self.top).take(self.visible) {
+            let y = y + (i - self.top) as f32 * self.pitch;
+            let draw = if self.pitch == SHORT { draw_short } else { draw_row };
+            draw(canvas, row, y, i == self.at);
         }
         if let Some(footer) = self.footer {
             canvas.text(LEFT, 1030.0, TINY, FAINT, footer);
@@ -110,6 +122,29 @@ fn draw_row(canvas: &mut Canvas, row: &Row, y: f32, lit: bool) {
     canvas.text(LEFT, y + middle, LARGE, strong, &name);
     let note = canvas.shorten(TINY, &row.note, RIGHT - LEFT);
     canvas.text(LEFT, y + 77.0, TINY, faint, &note);
+}
+
+/// A category, or something to do with all of them.
+fn draw_short(canvas: &mut Canvas, row: &Row, y: f32, lit: bool) {
+    let (strong, faint) = if lit { (ON_LIT, FAINT_ON_LIT) } else { (TEXT, FAINT) };
+    if lit {
+        canvas.round([LEFT - 24.0, y + 1.0, RIGHT - LEFT + 48.0, SHORT - 4.0], 12.0, LIT);
+    }
+    let mut left = LEFT;
+    if let Some(tick) = row.tick {
+        let (x, top) = (LEFT, y + 17.0);
+        canvas.round([x, top, 30.0, 30.0], 7.0, if lit { ON_LIT } else { FAINT });
+        canvas.round([x + 3.0, top + 3.0, 24.0, 24.0], 5.0, if lit { LIT } else { SOLID });
+        if tick {
+            canvas.round([x + 7.0, top + 7.0, 16.0, 16.0], 3.0, if lit { ON_LIT } else { ACCENT });
+        }
+        left += 54.0;
+    } else {
+        canvas.fill([LEFT, y + SHORT - 2.0, RIGHT - LEFT, 2.0], CHIP);
+    }
+    let value = canvas.text_before(RIGHT, y + 42.0, TINY, faint, &row.value);
+    let name = canvas.shorten(PLAIN, &row.name, RIGHT - value - 24.0 - left);
+    canvas.text(left, y + 43.0, PLAIN, if row.tick == Some(false) { faint } else { strong }, &name);
 }
 
 fn button(canvas: &mut Canvas, name: &str) {
@@ -174,8 +209,8 @@ pub fn point(settings: &mut Settings, x: f32, y: f32, facts: &Facts, now: Instan
         let on = (LEFT - 24.0..LEFT + 196.0).contains(&x) && (BUTTON..BUTTON + 72.0).contains(&y);
         return on.then_some(Key::Ok);
     }
-    let row = ((y - first_row(settings.about(facts).len())) / PITCH).floor();
-    if !(0.0..ROWS as f32).contains(&row) {
+    let row = ((y - first_row(settings.about(facts).len())) / pitch(settings.page())).floor();
+    if !(0.0..settings.visible() as f32).contains(&row) {
         return None;
     }
     settings.point(settings.top() + row as usize, facts, now).then_some(Key::Ok)
@@ -184,6 +219,7 @@ pub fn point(settings: &mut Settings, x: f32, y: f32, facts: &Facts, now: Instan
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::settings::{ROWS, TICKS};
 
     #[test]
     fn the_code_is_one_phones_can_read() {
@@ -199,6 +235,7 @@ mod tests {
     fn every_row_fits_on_the_screen() {
         assert!(first_row(0) + ROWS as f32 * PITCH <= 1000.0);
         // With what's said about a playlist, and what can be done with it.
-        assert!(first_row(3) + 2.0 * PITCH <= 1000.0);
+        assert!(first_row(3) + 3.0 * PITCH <= 1000.0);
+        assert!(first_row(1) + TICKS as f32 * SHORT <= 1000.0);
     }
 }
