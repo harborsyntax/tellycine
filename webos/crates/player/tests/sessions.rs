@@ -6,6 +6,7 @@ use std::net::TcpListener;
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use stream::audio::Sound;
 use stream::http::Source;
 use stream::ts::Codec;
 
@@ -72,7 +73,7 @@ impl Decoder for Pretend {
 
 fn open(address: String, did: &Arc<Mutex<Vec<Did>>>, after: Option<Closing>) -> Session {
     let did = did.clone();
-    Session::open(Source::new(address), move || Ok(Box::new(Pretend { did, events: None, offers: 0 })), after)
+    Session::open(Source::new(address), None, move || Ok(Box::new(Pretend { did, events: None, offers: 0 })), after)
 }
 
 fn wait(what: &str, mut done: impl FnMut() -> bool) {
@@ -126,15 +127,26 @@ fn the_old_channel_lets_go_of_the_decoder_before_the_new_one_takes_it() {
 }
 
 #[test]
-fn sound_that_cant_be_decoded_doesnt_stop_the_picture() {
+fn mpeg_sound_is_decoded_first() {
     let did = Arc::new(Mutex::new(Vec::new()));
     let session = open(serve("h264-1080i-mp2"), &did, None);
-    wait("the pictures", || times(&did.lock().unwrap(), Kind::Video).len() > 5);
+    wait("the sound", || times(&did.lock().unwrap(), Kind::Audio).len() > 5);
+    let mut sounds = None;
+    while let Some(told) = session.next() {
+        if let News::Sounds(tracks, playing) = told.news {
+            sounds = Some((tracks.len(), playing));
+        }
+    }
+    assert_eq!(sounds, Some((1, Some(0))));
+    let stats = session.stats();
+    assert_eq!((stats.read / 188, stats.lost, stats.drops), (112, 0, 0));
     session.close().wait();
     let did = did.lock().unwrap();
     let Did::Load(format) = &did[0] else { panic!("{:?}", did[0]) };
-    assert!(format.audio.is_none() && format.picture.interlaced);
-    assert!(times(&did, Kind::Audio).is_empty());
+    assert_eq!(format.audio, Some((Codec::MpegAudio, Sound { channels: 2, rate: 48_000 })));
+    // A frame is 24 ms, in 1,152 samples for each channel.
+    let sound = times(&did, Kind::Audio);
+    assert!(sound.windows(2).all(|w| w[1] - w[0] == 24), "{sound:?}");
 }
 
 #[test]
@@ -201,7 +213,7 @@ fn a_provider_that_sends_a_long_backlog_doesnt_fill_the_memory() {
             *count.lock().unwrap() += data.len();
         }
     });
-    let session = Session::open(Source::new(address), || Ok(Box::new(Stuck)), None);
+    let session = Session::open(Source::new(address), None, || Ok(Box::new(Stuck)), None);
     let mut last = 0;
     wait("the server to be held back", || {
         std::thread::sleep(Duration::from_millis(300));

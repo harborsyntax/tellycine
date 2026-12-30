@@ -32,6 +32,8 @@ pub struct Track {
     pub pid: u16,
     pub codec: Codec,
     pub language: Option<String>,
+    /// It describes the picture, for people who can't see it.
+    pub described: bool,
 }
 
 #[derive(Debug, PartialEq)]
@@ -225,11 +227,11 @@ impl Demuxer {
             let Some(about) = entry.get(5..5 + length) else { break };
             let about = descriptors(about);
             if let Some(codec) = codec(entry[0], &about) {
-                let language = about
-                    .iter()
-                    .find(|(tag, data)| *tag == 0x0A && data.len() >= 3)
-                    .map(|(_, data)| String::from_utf8_lossy(&data[..3]).into_owned());
-                tracks.push(Track { pid: pid(&entry[1..]), codec, language });
+                let language = about.iter().find(|(tag, data)| *tag == 0x0A && data.len() >= 3).map(|(_, data)| data);
+                // By its kind, or how British channels mark it: in the "narrative" language.
+                let described = language.is_some_and(|data| data.get(3) == Some(&3) || data[..3] == *b"nar");
+                let language = language.map(|data| String::from_utf8_lossy(&data[..3]).to_lowercase());
+                tracks.push(Track { pid: pid(&entry[1..]), codec, language, described });
             }
             at += 5 + length;
         }

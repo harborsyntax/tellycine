@@ -6,7 +6,8 @@
 # alone.
 # tools/publish-test-build.sh prints the commit and checksum. If there's a playlists.txt beside it, that
 # goes to the TV too, one playlist a line: "name = M3U link" or "name = server username password", either
-# with links to guides after it if the provider's own isn't the one to use.
+# with links to guides after it if the provider's own isn't the one to use. The app adds or changes those
+# when the file has changed. They're removed on the TV.
 # Without one, channels.txt can list single channels: "name = address". Keep both out of git, as they
 # hold logins.
 set -euo pipefail

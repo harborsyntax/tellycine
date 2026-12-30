@@ -14,6 +14,8 @@ use stream::http::{self, Closer, Source, Version};
 pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
 const LARGEST: u64 = 256 * 1024 * 1024;
 const NO_CATEGORY: &str = "Uncategorised";
+/// What the address of a playlist that's a file here starts with.
+pub const SAVED: &str = "file://";
 
 #[derive(Default)]
 pub struct Fetched {
@@ -39,6 +41,10 @@ pub struct Found {
 }
 
 fn open(address: String, closer: &Closer) -> Result<Box<dyn BufRead>, String> {
+    if let Some(file) = address.strip_prefix(SAVED) {
+        let opened = std::fs::File::open(file).and_then(unzipped);
+        return opened.map_err(|e| format!("the playlist's file couldn't be opened: {}", e.kind()));
+    }
     let source = Source { patience: Some(PATIENCE), ..Source::new(address) };
     let body = http::open_file(&source, closer, &Version::default())?.ok_or("the server answered 304")?;
     unzipped(body).map_err(|e| e.to_string())
@@ -144,9 +150,8 @@ fn from_m3u(address: String, closer: &Closer) -> Result<Fetched, String> {
         });
     })
     .map_err(|e| e.to_string())?;
-    // An error page reads as a list with an entry a line, none of them addresses.
-    if !out.channels.iter().any(|c| c.source.address.contains("://")) {
-        return Err(if entries == 0 { "there's nothing in the playlist" } else { "that isn't a playlist" }.into());
+    if out.channels.is_empty() {
+        return Err(if entries == 0 { "that isn't a playlist" } else { "there are no live channels in it" }.into());
     }
     for channel in &mut out.channels {
         let own = &mut channel.catchup;

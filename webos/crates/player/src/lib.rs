@@ -3,12 +3,14 @@
 //! connecting while the old one is still letting go of the TV's decoder.
 
 mod reader;
+pub mod sound;
 
 use reader::Reader;
+use sound::Mpeg;
 use std::collections::VecDeque;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use stream::audio::{self, Sound};
@@ -33,6 +35,7 @@ pub struct Format {
     pub video: Codec,
     pub picture: Picture,
     pub mastering: Option<Mastering>,
+    /// MPEG sound is given to the decoder as plain 16-bit samples.
     pub audio: Option<(Codec, Sound)>,
 }
 
@@ -78,6 +81,8 @@ pub trait Decoder: Send {
 #[derive(Debug)]
 pub enum News {
     Step(String),
+    /// The sound tracks it can play, and which of them it's playing.
+    Sounds(Vec<Track>, Option<usize>),
     Format(Format),
     /// The decoder has been given its first data.
     Fed,
@@ -102,10 +107,36 @@ pub struct Told {
     pub news: News,
 }
 
+/// How a stream's going so far.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stats {
+    /// Bytes read, and packets of 188 of them that went missing on the way.
+    pub read: usize,
+    pub lost: usize,
+    /// Pictures that reached the screen, and that were dropped to keep time.
+    pub shown: usize,
+    pub dropped: usize,
+    /// How much has been read ahead of the picture on screen.
+    pub ahead: Duration,
+    /// Times the connection was lost.
+    pub drops: usize,
+}
+
+/// The same, as it's added to.
+#[derive(Clone, Default)]
+pub(crate) struct Count(Arc<Mutex<Stats>>);
+
+impl Count {
+    pub fn change(&self, change: impl FnOnce(&mut Stats)) {
+        change(&mut self.0.lock().unwrap_or_else(|e| e.into_inner()));
+    }
+}
+
 pub struct Session {
     closer: Closer,
     thread: Option<JoinHandle<()>>,
     news: Receiver<Told>,
+    count: Count,
 }
 
 /// A session that's been told to stop, and may still be letting go of the decoder.
@@ -118,14 +149,23 @@ impl Closing {
 }
 
 impl Session {
-    /// Starts a stream. `decoder` is made on the session's own thread. If `after` is still closing,
-    /// connecting doesn't wait for it but decoding does.
+    /// Starts a stream, with the sound track that `chosen` is the key of, if any is. `decoder` is made on
+    /// the session's own thread. If `after` is still closing, connecting doesn't wait for it but decoding
+    /// does.
     pub fn open(
         source: Source,
+        chosen: Option<String>,
         decoder: impl FnOnce() -> Result<Box<dyn Decoder>, String> + Send + 'static,
         after: Option<Closing>,
     ) -> Session {
-        Session::start(move |closer, tell| run(source, decoder, after, closer, tell))
+        let count = Count::default();
+        let counted = count.clone();
+        let play = move |closer: &Closer, tell: &Tell| {
+            run(source, chosen.as_deref(), decoder, after, &Around { closer, tell, count: &counted })
+        };
+        let mut session = Session::start(play);
+        session.count = count;
+        session
     }
 
     /// Plays some other way, on a thread of its own: `play` says the same things through `Tell`, and
@@ -143,7 +183,11 @@ impl Session {
             }
             session.close();
         });
-        Session { closer, thread: Some(thread), news }
+        Session { closer, thread: Some(thread), news, count: Count::default() }
+    }
+
+    pub fn stats(&self) -> Stats {
+        *self.count.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn next(&self) -> Option<Told> {
@@ -186,6 +230,13 @@ impl Tell {
     }
 }
 
+/// What a session's threads share.
+struct Around<'a> {
+    closer: &'a Closer,
+    tell: &'a Tell,
+    count: &'a Count,
+}
+
 /// What the reading thread hands over.
 struct Waiting {
     items: Receiver<Result<Item, String>>,
@@ -208,6 +259,11 @@ impl Waiting {
 }
 
 impl Waiting {
+    /// There are more bytes to be decoded, made here.
+    fn made(&self, bytes: usize) {
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+
     /// These bytes have been decoded, or weren't needed.
     fn done(&self, bytes: usize) {
         self.bytes.fetch_sub(bytes, Ordering::Relaxed);
@@ -224,15 +280,12 @@ struct Opening {
     packets: Vec<Packet>,
 }
 
-fn can_play(codec: Codec) -> bool {
-    matches!(codec, Codec::Aac | Codec::Ac3 | Codec::Eac3)
-}
-
-fn opening(waiting: &Waiting, closer: &Closer, tell: &Tell) -> Result<Opening, String> {
+fn opening(waiting: &Waiting, chosen: Option<&str>, around: &Around) -> Result<Opening, String> {
+    let Around { closer, tell, .. } = around;
     let mut video: Option<Track> = None;
     let mut audio: Option<Track> = None;
     let mut found: Option<(Picture, Option<Mastering>, i64)> = None;
-    let mut sound = None;
+    let mut heard = None;
     let mut packets = Vec::new();
     let mut pictures = 0;
     loop {
@@ -242,11 +295,14 @@ fn opening(waiting: &Waiting, closer: &Closer, tell: &Tell) -> Result<Opening, S
                 let list: Vec<String> = tracks.iter().map(|t| format!("{:?}", t.codec)).collect();
                 tell.step(format!("tracks: {}", list.join(", ")));
                 video = Some(tracks.iter().find(|t| t.codec.is_video()).ok_or("there's no picture")?.clone());
-                audio = tracks.iter().find(|t| can_play(t.codec)).cloned();
+                audio = sound::pick(&tracks, chosen).cloned();
+                let sounds: Vec<Track> = tracks.iter().filter(|t| sound::can_play(t.codec)).cloned().collect();
+                let playing = sounds.iter().position(|t| Some(t) == audio.as_ref());
+                tell.news(News::Sounds(sounds, playing));
                 if audio.is_none() && tracks.iter().any(|t| !t.codec.is_video()) {
                     tell.step("this sound can't be decoded yet, so it plays without");
                 }
-                (found, sound, pictures) = (None, None, 0);
+                (found, heard, pictures) = (None, None, 0);
                 waiting.done(packets.drain(..).map(|p: Packet| p.data.len()).sum());
             }
             Some(Item::Packet(packet)) => {
@@ -265,8 +321,8 @@ fn opening(waiting: &Waiting, closer: &Closer, tell: &Tell) -> Result<Opening, S
                     }
                     pictures += 1;
                 } else if is(&audio) {
-                    if let (None, Some(track)) = (sound, &audio) {
-                        sound = audio::describe(track.codec, &packet.data);
+                    if let (None, Some(track)) = (heard, &audio) {
+                        heard = audio::describe(track.codec, &packet.data);
                     }
                 } else {
                     waiting.done(packet.data.len());
@@ -277,9 +333,9 @@ fn opening(waiting: &Waiting, closer: &Closer, tell: &Tell) -> Result<Opening, S
         }
         let quiet = pictures >= PICTURES_WITHOUT_SOUND;
         if let (Some((picture, mastering, start)), Some(video)) = (found, &video)
-            && (sound.is_some() || audio.is_none() || quiet)
+            && (heard.is_some() || audio.is_none() || quiet)
         {
-            let audio = audio.zip(sound);
+            let audio = audio.zip(heard);
             let format = Format {
                 video: video.codec,
                 picture,
@@ -299,15 +355,15 @@ struct Queue {
 }
 
 impl Queue {
-    fn push(&mut self, packet: Packet, start: i64, waiting: &Waiting) {
+    fn push(&mut self, time: Option<i64>, data: Vec<u8>, waiting: &Waiting) {
         // Without a time of its own, it goes with the one before.
-        let time = packet.pts.map_or(self.last, |pts| (pts - start) * 100_000 / 9);
+        let time = time.unwrap_or(self.last);
         // From before the first picture: sound for nothing, or pictures that need an earlier one.
         if time >= 0 {
             self.last = time;
-            self.packets.push_back((time, packet.data));
+            self.packets.push_back((time, data));
         } else {
-            waiting.done(packet.data.len());
+            waiting.done(data.len());
         }
     }
 
@@ -330,15 +386,17 @@ impl Queue {
 
 fn run(
     source: Source,
+    chosen: Option<&str>,
     decoder: impl FnOnce() -> Result<Box<dyn Decoder>, String>,
     after: Option<Closing>,
-    closer: &Closer,
-    tell: &Tell,
+    around: &Around,
 ) -> Result<(), String> {
+    let Around { closer, tell, count } = *around;
     let (sender, items) = channel();
     let bytes = Arc::new(AtomicUsize::new(0));
     let waiting = Waiting { items, bytes: bytes.clone() };
-    let reader = Reader { source, closer: closer.clone(), tell: tell.clone(), items: sender, waiting: bytes };
+    let (closer, count) = (closer.clone(), count.clone());
+    let reader = Reader { source, closer, tell: tell.clone(), count, items: sender, waiting: bytes };
     std::thread::spawn(move || reader.run());
 
     if let Some(after) = after {
@@ -346,31 +404,34 @@ fn run(
         tell.step("old stream closed");
     }
     let mut decoder = decoder()?;
-    let opening = opening(&waiting, closer, tell)?;
+    let opening = opening(&waiting, chosen, around)?;
     tell.news(News::Format(opening.format.clone()));
-    let result = play(&mut *decoder, opening, &waiting, closer, tell);
+    let result = play(&mut *decoder, opening, &waiting, around);
     decoder.unload();
     result
 }
 
-fn play(
-    decoder: &mut dyn Decoder,
-    opening: Opening,
-    waiting: &Waiting,
-    closer: &Closer,
-    tell: &Tell,
-) -> Result<(), String> {
+fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: &Around) -> Result<(), String> {
+    let Around { closer, tell, count } = *around;
     let (sender, events) = channel();
     decoder.load(&opening.format, sender)?;
     tell.step("decoder asked for");
     let (mut video, mut audio) = (Queue::default(), Queue::default());
-    let sort = |packet: Packet, video: &mut Queue, audio: &mut Queue| {
+    let mut mpeg = opening.format.audio.filter(|(codec, _)| *codec == Codec::MpegAudio).map(|(_, s)| Mpeg::new(s));
+    let mut sort = |packet: Packet, video: &mut Queue, audio: &mut Queue| {
+        let time = packet.pts.map(|pts| (pts - opening.start) * 100_000 / 9);
         if packet.pid == opening.video {
-            video.push(packet, opening.start, waiting);
-        } else if Some(packet.pid) == opening.audio {
-            audio.push(packet, opening.start, waiting);
-        } else {
+            video.push(time, packet.data, waiting);
+        } else if Some(packet.pid) != opening.audio {
             waiting.done(packet.data.len());
+        } else if let Some(mpeg) = &mut mpeg {
+            for (time, samples) in mpeg.decode(time, &packet.data) {
+                waiting.made(samples.len());
+                audio.push(Some(time), samples, waiting);
+            }
+            waiting.done(packet.data.len());
+        } else {
+            audio.push(time, packet.data, waiting);
         }
     };
     for packet in opening.packets {
@@ -425,6 +486,7 @@ fn play(
             }
         }
         let left = Duration::from_nanos((video.last - at).max(0) as u64);
+        count.change(|stats| (stats.shown, stats.dropped, stats.ahead) = (shown, dropped, left));
         if started && stalled.is_none() && video.packets.is_empty() && said.elapsed() > left + STALLED {
             stalled = Some(video.last);
             tell.news(News::Stalled);

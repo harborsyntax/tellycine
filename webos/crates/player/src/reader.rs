@@ -1,7 +1,7 @@
 //! Reads a live stream and keeps it going: when the server hangs up it connects again and carries on
 //! from the picture it had reached, so what's waiting to be shown can hide the gap.
 
-use crate::{HLS, News, Tell};
+use crate::{Count, HLS, News, Tell};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,6 +36,7 @@ pub(crate) struct Reader {
     pub source: Source,
     pub closer: Closer,
     pub tell: Tell,
+    pub count: Count,
     pub items: Sender<Result<Item, String>>,
     /// The bytes read and not yet decoded.
     pub waiting: Arc<AtomicUsize>,
@@ -76,6 +77,7 @@ impl Reader {
                     let since = *progress.dropped.get_or_insert_with(|| {
                         tries = 0;
                         self.tell.news(News::Dropped(why.clone()));
+                        self.count.change(|stats| stats.drops += 1);
                         Instant::now()
                     });
                     let wait = WAITS[tries.min(WAITS.len() - 1)];
@@ -134,7 +136,11 @@ impl Reader {
                     return End::Dropped(HLS.into());
                 }
             }
-            for item in progress.demuxer.feed(&buffer[..got]) {
+            let lost = progress.demuxer.lost;
+            let items = progress.demuxer.feed(&buffer[..got]);
+            let lost = progress.demuxer.lost - lost;
+            self.count.change(|stats| (stats.read, stats.lost) = (stats.read + got, stats.lost + lost));
+            for item in items {
                 let item = match item {
                     Item::Tracks(tracks) if again && tracks == progress.tracks => continue,
                     Item::Tracks(_) if again => return End::Changed,

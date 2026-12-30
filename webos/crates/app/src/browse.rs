@@ -13,9 +13,8 @@ const HOLD: Duration = Duration::from_millis(500);
 /// How long without a key before each closes. The guide would otherwise mark an OLED screen.
 const LIST_CLOSES: Duration = Duration::from_secs(30);
 const GUIDE_CLOSES: Duration = Duration::from_secs(5 * 60);
-/// How much of the guide's day is on screen, and how far ahead it goes.
+/// How much of the guide's day is on screen.
 pub const WINDOW: i64 = 130 * MINUTE;
-const AHEAD: i64 = 3 * 24 * HOUR;
 const SLOT: i64 = 30 * MINUTE;
 
 /// How many rows fit on the screen.
@@ -37,6 +36,12 @@ pub enum Did {
     Closed,
     /// Make the channel a favourite, or no longer one.
     Favourite(usize, bool),
+    /// Play this one of the channel's sound tracks.
+    Sound(usize),
+    /// Show or hide the stats for nerds.
+    Nerds,
+    /// Open the settings, over whatever's open here.
+    Settings,
     /// Back was pressed with nothing left to close.
     Back,
 }
@@ -51,6 +56,13 @@ pub struct World<'a> {
     pub now: Instant,
     /// The channel that's playing.
     pub watching: Option<usize>,
+    /// Its sound tracks' names, and which of them is playing.
+    pub sounds: &'a [String],
+    pub sound: Option<usize>,
+    /// Whether the stats for nerds are showing.
+    pub nerds: bool,
+    /// How many days ahead the guide goes.
+    pub days: i64,
 }
 
 /// A number that glides to where it's going.
@@ -87,28 +99,38 @@ fn keep_in_view(top: f32, at: usize, rows: usize, count: usize) -> f32 {
     top.clamp((at - spare).max(0.0), (at - 1.0).max(0.0)).min(last)
 }
 
-/// The categories.
+/// The categories, and the settings above them.
 pub struct Menu {
-    pub lists: Vec<(List, usize)>,
+    pub lists: Vec<Choice>,
     pub at: usize,
     pub top: Slide,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Choice {
+    Settings,
+    /// A list of channels, and how many there are in it.
+    List(List, usize),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Item {
     Watch,
     Favourite,
+    /// Opens the sound tracks to choose from.
+    Sounds,
+    Sound(usize),
+    Nerds,
+    Settings,
 }
 
-const ITEMS: &[Item] = &[Item::Watch, Item::Favourite];
-/// For the channel that's already being watched.
-const WATCHING: &[Item] = &[Item::Favourite];
+const ITEMS: [Item; 2] = [Item::Watch, Item::Favourite];
 
 /// What can be done with a channel, and what a programme's about.
 pub struct Options {
     pub channel: usize,
     pub programme: Option<Programme>,
-    pub items: &'static [Item],
+    pub items: Vec<Item>,
     pub at: usize,
 }
 
@@ -253,9 +275,15 @@ impl Browse {
         self.at = row.unwrap_or(was).min(self.rows.len().saturating_sub(1));
         let top = keep_in_view(self.top.to, self.at, self.visible(), self.rows.len());
         // These are about channels by their old places.
-        (self.top, self.menu, self.options) = (Slide::still(top), None, None);
+        let menu = self.menu.take();
+        (self.top, self.options) = (Slide::still(top), None);
         if self.rows.is_empty() {
             self.close();
+        } else if let Some(old) = menu {
+            self.open_menu(w);
+            if let (Some(new), Some(Choice::Settings)) = (&mut self.menu, old.lists.get(old.at)) {
+                (new.at, new.top) = (0, Slide::default());
+            }
         }
     }
 
@@ -311,7 +339,7 @@ impl Browse {
     fn later(&mut self, w: World) {
         let Some(spot) = self.highlighted(w) else { return };
         let next = if spot.stop == i64::MAX { half_hour(self.when(w)) + SLOT } else { spot.stop };
-        if next < half_hour(w.time) + AHEAD {
+        if next < half_hour(w.time) + w.days * 24 * HOUR {
             self.move_to(next, w);
         }
     }
@@ -374,6 +402,7 @@ impl Browse {
                 Key::ChannelUp => menu.at = moved(menu.at, page, false, true, count),
                 Key::ChannelDown => menu.at = moved(menu.at, page, true, true, count),
                 Key::Right if !repeat => self.menu = None,
+                Key::Left if !repeat => return Some(Did::Settings),
                 Key::Back if !repeat && self.view == Some(View::Guide) => return Some(Did::Back),
                 Key::Back if !repeat => self.menu = None,
                 Key::Guide if !repeat => return self.done(),
@@ -413,8 +442,10 @@ impl Browse {
     }
 
     fn open_menu(&mut self, w: World) {
-        let lists = w.channels.lists();
-        let at = lists.iter().position(|(list, _)| *list == self.list).unwrap_or(0);
+        let lists = w.channels.lists().into_iter().map(|(list, count)| Choice::List(list, count));
+        let lists: Vec<Choice> = std::iter::once(Choice::Settings).chain(lists).collect();
+        let here = |choice: &Choice| matches!(choice, Choice::List(list, _) if *list == self.list);
+        let at = lists.iter().position(here).unwrap_or(1);
         let top = at.saturating_sub(MENU_ROWS / 2).min(lists.len().saturating_sub(MENU_ROWS));
         self.menu = Some(Menu { lists, at, top: Slide::still(top as f32) });
     }
@@ -440,10 +471,18 @@ impl Browse {
                     Some(Did::Watch(options.channel, list))
                 }
                 Item::Favourite => Some(Did::Favourite(options.channel, !w.channels.is_favourite(options.channel))),
+                Item::Sounds => {
+                    let (items, at) = ((0..w.sounds.len()).map(Item::Sound).collect(), w.sound.unwrap_or(0));
+                    self.options = Some(Options { items, at, programme: None, ..options });
+                    None
+                }
+                Item::Sound(which) => Some(Did::Sound(which)),
+                Item::Nerds => Some(Did::Nerds),
+                Item::Settings => Some(Did::Settings),
             };
         }
         if let Some(menu) = &self.menu {
-            let (list, count) = *menu.lists.get(menu.at)?;
+            let Choice::List(list, count) = *menu.lists.get(menu.at)? else { return Some(Did::Settings) };
             if count > 0 {
                 self.menu = None;
                 self.list = list;
@@ -458,7 +497,7 @@ impl Browse {
         let later = self.when.is_some_and(|when| when > w.time) && self.view == Some(View::Guide);
         if later && let Some(spot) = self.highlighted(w).filter(|spot| spot.start > w.time && spot.programme.is_some())
         {
-            self.options = Some(Options { channel, programme: spot.programme, items: ITEMS, at: 0 });
+            self.options = Some(Options { channel, programme: spot.programme, items: ITEMS.into(), at: 0 });
             return None;
         }
         let list = self.list;
@@ -471,8 +510,18 @@ impl Browse {
         let when = if self.view == Some(View::Guide) { self.when(w) } else { w.time };
         let programme = w.channels.get(channel).and_then(|c| Self::spot(w.guide, c, when).programme);
         (self.touched, self.pressed) = (w.now, None);
-        let items = if self.view.is_some() { ITEMS } else { WATCHING };
+        let items = if self.view.is_some() {
+            ITEMS.into()
+        } else {
+            let sounds = (w.sounds.len() > 1).then_some(Item::Sounds);
+            [Item::Favourite].into_iter().chain(sounds).chain([Item::Nerds, Item::Settings]).collect()
+        };
         self.options = Some(Options { channel, programme, items, at: 0 });
+    }
+
+    /// Something over it was in use until now, so it stays a while longer.
+    pub fn touch(&mut self, now: Instant) {
+        self.touched = now;
     }
 
     /// OK's been pressed while watching, which might become a long press.
@@ -596,7 +645,7 @@ impl Browse {
 }
 
 /// Where so many rows up or down is. Past either end it goes round, unless it's to stop there.
-fn moved(at: usize, rows: usize, down: bool, stop: bool, count: usize) -> usize {
+pub fn moved(at: usize, rows: usize, down: bool, stop: bool, count: usize) -> usize {
     let Some(last) = count.checked_sub(1) else { return 0 };
     match (down, stop) {
         (true, _) if at + rows <= last => at + rows,
@@ -625,6 +674,7 @@ mod tests {
         start: Instant,
         time: i64,
         watching: Option<usize>,
+        sounds: Vec<String>,
     }
 
     impl Try {
@@ -639,15 +689,17 @@ mod tests {
                 on(1, &[(0, 60, "B1"), (100, 160, "B2")]),
                 on(2, &[]),
             ]);
-            let mut new = Try { browse: Browse::new(start), channels, guide, start, time: T + 600, watching: Some(0) };
+            let (browse, watching, sounds) = (Browse::new(start), Some(0), Vec::new());
+            let mut new = Try { browse, channels, guide, start, time: T + 600, watching, sounds };
             new.with(0, |browse, w| browse.open(view, List::All, w));
             new
         }
 
         fn with<R>(&mut self, ms: u64, f: impl FnOnce(&mut Browse, World) -> R) -> R {
-            let Try { browse, channels, guide, start, time, watching } = self;
-            let now = *start + Duration::from_millis(ms);
-            f(browse, World { channels, guide, time: *time, now, watching: *watching })
+            let Try { browse, channels, guide, start, time, watching, sounds } = self;
+            let (now, sound) = (*start + Duration::from_millis(ms), sounds.len().checked_sub(1));
+            let (time, watching) = (*time, *watching);
+            f(browse, World { channels, guide, time, now, watching, sounds, sound, nerds: false, days: 3 })
         }
 
         fn down(&mut self, ms: u64, key: Key) -> Option<Did> {
@@ -719,9 +771,57 @@ mod tests {
         t.browse.press(now);
         t.with(700, |b, w| b.tick(w));
         assert!(t.browse.is_open() && t.browse.view.is_none());
-        assert_eq!(t.browse.options.as_ref().unwrap().items, [Item::Favourite]);
+        assert_eq!(t.browse.options.as_ref().unwrap().items, [Item::Favourite, Item::Nerds, Item::Settings]);
         assert_eq!(t.press(1000, Key::Back), None);
         assert!(!t.browse.is_open());
+    }
+
+    #[test]
+    fn a_sound_track_can_be_chosen_while_watching() {
+        let mut t = six(View::List);
+        t.browse.close();
+        t.sounds = vec!["English".into(), "German".into()];
+        t.browse.press(t.start);
+        t.with(700, |b, w| b.tick(w));
+        assert_eq!(t.browse.options.as_ref().unwrap().items[1], Item::Sounds);
+        t.press(1000, Key::Down);
+        assert_eq!(t.press(1200, Key::Ok), None);
+        // On the one that's playing.
+        let options = t.browse.options.as_ref().unwrap();
+        assert_eq!((options.items.as_slice(), options.at), (&[Item::Sound(0), Item::Sound(1)][..], 1));
+        t.press(1400, Key::Up);
+        assert_eq!(t.press(1600, Key::Ok), Some(Did::Sound(0)));
+        assert!(!t.browse.is_open());
+    }
+
+    #[test]
+    fn the_categories_stay_open_when_the_channels_change() {
+        let mut t = six(View::Guide);
+        t.press(100, Key::Back);
+        for (at, category) in [(0, "a"), (3, "b")] {
+            t.with(200, |b, _| b.menu.as_mut().unwrap().at = at);
+            let kept = t.browse.before(&t.channels);
+            let mut new = lineup();
+            new.categories[0].name = category.into();
+            t.channels.set_lineup(new);
+            t.with(300, |b, w| b.after(kept, w));
+            // On the settings if it was, or else on the list that's in use.
+            let menu = t.browse.menu.as_ref().unwrap();
+            let on_settings = menu.lists[menu.at] == Choice::Settings;
+            assert!(on_settings == (at == 0) && (on_settings || menu.lists[menu.at] == Choice::List(List::All, 6)));
+        }
+    }
+
+    #[test]
+    fn the_settings_are_above_the_categories() {
+        let mut t = six(View::Guide);
+        t.press(100, Key::Back);
+        assert_eq!(t.press(300, Key::Left), Some(Did::Settings));
+        t.with(500, |b, _| b.menu.as_mut().unwrap().at = 1);
+        t.press(500, Key::Up);
+        assert_eq!(t.press(700, Key::Ok), Some(Did::Settings));
+        // They're still there to come back to.
+        assert!(t.browse.menu.is_some());
     }
 
     #[test]
@@ -857,7 +957,7 @@ mod tests {
         t.watching = Some(3);
         assert_eq!(t.press(100, Key::Back), None);
         let menu = t.browse.menu.as_ref().unwrap();
-        assert_eq!((menu.lists[menu.at].0, menu.lists.len()), (List::All, 7));
+        assert!(matches!(menu.lists[menu.at], Choice::List(List::All, 6)) && menu.lists.len() == 8);
         // Right closes them again, changing nothing.
         t.press(200, Key::Right);
         assert!(t.browse.menu.is_none() && t.browse.list == List::All);
@@ -870,7 +970,7 @@ mod tests {
         assert_eq!((t.browse.list, t.name()), (List::Category(2), "d"));
         // There aren't any favourites, so that can't be chosen.
         t.press(1000, Key::Left);
-        t.with(1100, |b, _| b.menu.as_mut().unwrap().at = 0);
+        t.with(1100, |b, _| b.menu.as_mut().unwrap().at = 1);
         t.press(1200, Key::Ok);
         assert!(t.browse.menu.is_some() && t.browse.list == List::Category(2));
 

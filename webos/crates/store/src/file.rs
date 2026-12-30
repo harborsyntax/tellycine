@@ -1,4 +1,4 @@
-//! `playlists.txt`, which names the playlists until they can be added on the TV. One a line:
+//! `playlists.txt`, a way to add playlists from a computer. One a line:
 //!
 //! ```text
 //! My provider = http://example.com/get.php?username=me&password=secret&type=m3u_plus
@@ -13,6 +13,8 @@ pub struct Named {
     pub address: String,
     pub login: Option<(String, String)>,
     pub guides: Vec<String>,
+    /// Use the provider's own guides as well.
+    pub combine: bool,
 }
 
 /// The playlists in the file, and the numbers of any lines that aren't one.
@@ -35,10 +37,12 @@ pub fn read(text: &str) -> (Vec<Named>, Vec<usize>) {
             }
             let name = name.to_owned();
             match words[..] {
-                [] if !links.is_empty() => Some(Named { name, address: links.remove(0), login: None, guides: links }),
+                [] if !links.is_empty() => {
+                    Some(Named { name, address: links.remove(0), login: None, guides: links, combine: false })
+                }
                 [server, username, password] => {
                     let login = Some((username.into(), password.into()));
-                    Some(Named { name, address: server.into(), login, guides: links })
+                    Some(Named { name, address: server.into(), login, guides: links, combine: false })
                 }
                 _ => None,
             }

@@ -1,20 +1,23 @@
 //! The playlists, their channels and guides: where they're kept, and refreshing them in the background.
 
+use crate::adding;
 use crate::channels::Mark;
 use crate::log;
+use phone::{Answer, Form};
 use platform::device::{self, now};
 use playlists::private::hide;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use store::file::{self, Named};
 use store::guide::{self, Around, Outcome};
 use store::pace::Playing;
 use store::refresh::{self, Fetched, Found};
-use store::{Lineup, Playlist, Store};
+use store::{Details, Lineup, Playlist, Store};
 use stream::http::{Closer, Source};
 
 /// How old a playlist gets before it's read again.
@@ -22,7 +25,11 @@ const DAY: i64 = 24 * 60 * 60;
 /// How long to leave a playlist that couldn't be read.
 const TRY_AGAIN: Duration = Duration::from_secs(50);
 /// An address for channels that are just a file, so there's nothing to refresh.
-const TEST: &str = "test:";
+pub const TEST: &str = "test:";
+
+/// Names of what's remembered: how many days of the guide to keep, and what `playlists.txt` said.
+const DAYS: &str = "guide days";
+const SAID: &str = "playlists file";
 
 /// Public test streams, for when there's nothing else.
 const PUBLIC: &str = "
@@ -34,8 +41,27 @@ pub enum Update {
     Channels(Lineup),
     /// There are new programmes.
     Guide,
-    /// A playlist couldn't be read, and why.
-    Failed(String),
+    /// What's being read of a playlist now, if anything is.
+    Doing(i64, Option<Part>),
+    /// How reading part of a playlist went: what was wrong, if anything.
+    Went(i64, Part, Option<String>),
+    /// One's been added from a phone, and what it's called.
+    Added(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Channels,
+    Guide,
+}
+
+/// How a playlist's getting on.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct State {
+    pub doing: Option<Part>,
+    /// What's wrong with its channels, and with its guide.
+    pub channels: Option<String>,
+    pub guide: Option<String>,
 }
 
 /// Something to keep.
@@ -44,6 +70,10 @@ enum Save {
     Setting(&'static str, String),
     /// Whether a channel's a favourite.
     Favourite(Mark, bool),
+    /// The sound track to play a channel with.
+    Sound(Mark, String),
+    /// Forget a playlist.
+    Remove(i64),
 }
 
 pub struct Library {
@@ -52,25 +82,35 @@ pub struct Library {
     /// Whether anything's playing, which refreshing gives way to.
     pub playing: Playing,
     updates: (Sender<Update>, Receiver<Update>),
-    /// When refreshing last started, and whether it's still going.
+    /// When refreshing last started. Every thread that's still at it holds `busy`, and `reading` says
+    /// whether one's on the channels, which come first. Only one at a time does guides.
     tried: Option<Instant>,
-    busy: Arc<AtomicBool>,
+    busy: Arc<Mutex<()>>,
+    reading: Arc<AtomicBool>,
+    /// Playlists to read whether they're due or not, and whether to look again at what's due.
+    wanted: Vec<i64>,
+    again: bool,
+    /// How many days of the guide to keep.
+    pub days: i64,
+    states: HashMap<i64, State>,
+    /// How many playlists there are.
+    count: usize,
     /// Whether any of it went wrong last time.
     failed: Arc<AtomicBool>,
     saver: Option<(Sender<Save>, JoinHandle<()>)>,
 }
 
-/// Says a refresh is going on until it's over, however it ends.
-struct Busy(Arc<AtomicBool>);
+/// Says channels are being read until it's over, however it ends.
+struct Reading(Arc<AtomicBool>);
 
-impl Busy {
-    fn new(busy: &Arc<AtomicBool>) -> Busy {
-        busy.store(true, Ordering::Relaxed);
-        Busy(busy.clone())
+impl Reading {
+    fn new(reading: &Arc<AtomicBool>) -> Reading {
+        reading.store(true, Ordering::Relaxed);
+        Reading(reading.clone())
     }
 }
 
-impl Drop for Busy {
+impl Drop for Reading {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Relaxed);
     }
@@ -107,7 +147,9 @@ impl Library {
     /// just the public test streams, and nothing's kept.
     pub fn open(public: bool) -> Result<Library, String> {
         if public {
-            return Library::with(Store::in_memory(), PathBuf::from(":memory:"), Path::new(""));
+            let mut library = Library::with(Store::in_memory(), PathBuf::from(":memory:"), Path::new(""))?;
+            let added = library.add_test_channels(&test_channels(PUBLIC));
+            return added.map(|()| library).map_err(|e| format!("the channels couldn't be saved: {e}"));
         }
         let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_owned())).unwrap_or_default();
         let file = folder(&beside).join("tellycine.db");
@@ -119,19 +161,29 @@ impl Library {
     fn with(store: store::Result<Store>, file: PathBuf, beside: &Path) -> Result<Library, String> {
         let store = store.map_err(|e| format!("the playlists couldn't be opened: {e}"))?;
         let (saver, saving) = channel();
-        let other = file.clone();
-        let saver = (saver, std::thread::spawn(move || save(&other, &saving)));
+        let updates = channel();
+        let (other, said) = (file.clone(), updates.0.clone());
+        let saver = (saver, std::thread::spawn(move || save(&other, &saving, &said)));
         let mut library = Library {
             store,
             file,
             playing: Playing::default(),
-            updates: channel(),
+            updates,
             tried: None,
             busy: Arc::default(),
+            reading: Arc::default(),
+            wanted: Vec::new(),
+            again: false,
+            days: guide::DAYS,
+            states: HashMap::new(),
+            count: 0,
             failed: Arc::default(),
             saver: Some(saver),
         };
         library.read_files(beside).map_err(|e| format!("the playlists couldn't be saved: {e}"))?;
+        library.count = library.store.playlists().map_err(|e| format!("the playlists couldn't be read: {e}"))?.len();
+        let days = library.store.setting(DAYS).ok().flatten();
+        library.days = days.and_then(|days| days.parse().ok()).unwrap_or(guide::DAYS);
         if let Some(folder) = library.file.parent().filter(|folder| folder.is_absolute())
             && let Err(e) = guide::tidy(&library.store, folder)
         {
@@ -140,42 +192,75 @@ impl Library {
         Ok(library)
     }
 
+    /// Adds what's in `playlists.txt`, if that's changed since last time: it's copied along with every
+    /// version of the app, and mustn't undo what's been done on the TV since.
     fn read_files(&mut self, beside: &Path) -> store::Result<()> {
         // Nowhere for the public streams, so not in whatever folder this happens to be.
         let read =
             |name: &str| if beside.is_absolute() { std::fs::read_to_string(beside.join(name)).ok() } else { None };
         let text = read("playlists.txt").unwrap_or_default();
-        let (named, wrong) = file::read(&text);
-        for line in wrong {
-            log!("playlists.txt: line {line} isn't a playlist");
-        }
-        if !named.is_empty() {
-            return self.store.set_playlists(&named);
+        let said = guide::fingerprint(text.as_bytes());
+        if self.store.setting(SAID)?.as_ref() != Some(&said) {
+            let (named, wrong) = file::read(&text);
+            for line in wrong {
+                log!("playlists.txt: line {line} isn't a playlist");
+            }
+            if !named.is_empty() {
+                self.store.add_playlists(&named)?;
+                self.store.set(SAID, &said)?;
+                log!("playlists.txt: {} playlists added or changed", named.len());
+            }
         }
         let known = self.store.playlists()?;
-        if known.iter().any(|p| p.address != TEST) {
-            return Ok(());
+        let real = known.iter().any(|p| p.address != TEST);
+        for test in known.iter().filter(|p| real && p.address == TEST) {
+            self.store.remove(test.id)?;
         }
-        let own = read("channels.txt").map(|text| test_channels(&text));
-        let channels = own.filter(|own| !own.channels.is_empty()).unwrap_or_else(|| test_channels(PUBLIC));
-        self.store.set_playlists(&[Named {
-            name: "Test channels".into(),
-            address: TEST.into(),
-            login: None,
-            guides: Vec::new(),
-        }])?;
-        for playlist in self.store.playlists()? {
-            self.store.refreshed(playlist.id, &channels, now())?;
+        let channels = read("channels.txt").map(|text| test_channels(&text));
+        match channels.filter(|own| !real && !own.channels.is_empty()) {
+            Some(channels) => self.add_test_channels(&channels),
+            None => Ok(()),
         }
+    }
+
+    fn add_test_channels(&mut self, channels: &Fetched) -> store::Result<()> {
+        let (name, address) = ("Test channels".into(), TEST.into());
+        self.store.add(&Named { name, address, login: None, guides: Vec::new(), combine: false }, channels, now())?;
         Ok(())
     }
 
     /// Reads the playlists and guides that are due again, in the background.
     pub fn refresh(&mut self) {
-        if self.busy.load(Ordering::Relaxed) || self.tried.is_some_and(|tried| tried.elapsed() < TRY_AGAIN) {
-            return;
+        if !self.busy() && self.tried.is_none_or(|tried| tried.elapsed() >= TRY_AGAIN) {
+            self.start();
         }
-        self.tried = Some(Instant::now());
+    }
+
+    /// Reads a playlist and its guide again as soon as can be, along with anything that's due.
+    pub fn refresh_now(&mut self, playlist: i64) {
+        self.wanted.push(playlist);
+    }
+
+    /// Whether anything's being read.
+    pub fn busy(&self) -> bool {
+        Arc::strong_count(&self.busy) > 1
+    }
+
+    /// Changes how many days of the guide to keep. The guides are read again to suit once it's certain,
+    /// with `refresh_guides`.
+    pub fn set_days(&mut self, days: i64) {
+        self.days = days;
+        self.remember(DAYS, days.to_string());
+    }
+
+    pub fn refresh_guides(&mut self) {
+        self.again = true;
+    }
+
+    fn start(&mut self) {
+        (self.tried, self.again) = (Some(Instant::now()), false);
+        let days = self.days;
+        let wanted = std::mem::take(&mut self.wanted);
         let playlists: Vec<Playlist> = match self.store.playlists() {
             Ok(all) => all.into_iter().filter(|p| p.address != TEST).collect(),
             Err(e) => return log!("the playlists couldn't be read: {e}"),
@@ -184,27 +269,45 @@ impl Library {
             return;
         }
         let (file, updates, playing) = (self.file.clone(), self.updates.0.clone(), self.playing.clone());
-        let (busy, failed) = (Busy::new(&self.busy), self.failed.clone());
+        let (busy, reading, failed) = (self.busy.clone(), Reading::new(&self.reading), self.failed.clone());
         std::thread::spawn(move || {
-            let _busy = busy;
             device::give_way();
             let mut wrong = false;
             let old = |p: &&Playlist| p.refreshed.is_none_or(|then| !(0..DAY).contains(&(now() - then)));
-            for playlist in playlists.iter().filter(old) {
-                let update = match refresh_one(playlist, &file) {
-                    Ok(lineup) => Update::Channels(lineup),
+            for playlist in playlists.iter().filter(|p| old(p) || wanted.contains(&p.id)) {
+                let _ = updates.send(Update::Doing(playlist.id, Some(Part::Channels)));
+                let went = match refresh_one(playlist, &file, &updates) {
+                    Ok(()) => None,
                     Err(why) => {
                         wrong = true;
                         let why = hide(&why, &playlist.secrets());
                         log!("playlist {}: FAILED {why}", playlist.name);
-                        Update::Failed(format!("{}: {why}", playlist.name))
+                        Some(why)
                     }
                 };
-                let _ = updates.send(update);
+                let _ = updates.send(Update::Went(playlist.id, Part::Channels, went));
+                let _ = updates.send(Update::Doing(playlist.id, None));
             }
-            wrong |= !refresh_guides(&file, &playing, &updates);
+            drop(reading);
+            let _one = busy.lock().unwrap_or_else(|e| e.into_inner());
+            wrong |= !refresh_guides(&file, &Guides { playing: &playing, wanted: &wanted, days, updates: &updates });
             failed.store(wrong, Ordering::Relaxed);
         });
+    }
+
+    /// What to do with a form that a phone sent, on whichever thread it comes on.
+    pub fn adder(&self) -> impl Fn(Form) -> Answer + Send + Sync + 'static {
+        let (file, updates) = (self.file.clone(), self.updates.0.clone());
+        move |form| {
+            device::give_way();
+            let added =
+                adding::add(&form, &file, now()).inspect_err(|why| log!("nothing added from a phone: {why}"))?;
+            log!("playlist {}: added from a phone, with {} channels", added.name, added.channels);
+            let told = Store::open(&file).and_then(|store| tell_channels(&store, &updates));
+            let _ = told.inspect_err(|e| log!("the channels couldn't be read: {e}"));
+            let _ = updates.send(Update::Added(added.name.clone()));
+            Ok(format!("{} is on your TV now, with {} channels.", added.name, crowd(added.channels)))
+        }
     }
 
     /// Whether something couldn't be refreshed, so it's worth trying again soon.
@@ -222,6 +325,33 @@ impl Library {
         self.save(Save::Favourite(channel, on));
     }
 
+    pub fn set_sound(&self, channel: Mark, sound: String) {
+        self.save(Save::Sound(channel, sound));
+    }
+
+    /// Forgets a playlist, its channels and everything that goes with them. New channels follow.
+    pub fn remove(&self, playlist: i64) {
+        self.save(Save::Remove(playlist));
+    }
+
+    pub fn has_playlists(&self) -> bool {
+        self.count > 0
+    }
+
+    /// The playlists, and how each is getting on.
+    pub fn details(&self) -> Vec<(Details, State)> {
+        let all = self.store.details().unwrap_or_else(|e| {
+            log!("the playlists couldn't be read: {e}");
+            Vec::new()
+        });
+        all.into_iter().map(|p| (self.states.get(&p.id).cloned().unwrap_or_default(), p)).map(|(s, p)| (p, s)).collect()
+    }
+
+    /// Why there are no channels, if that's why.
+    pub fn trouble(&self) -> Option<&str> {
+        self.states.values().find_map(|state| state.channels.as_deref())
+    }
+
     fn save(&self, what: Save) {
         if let Some((saver, _)) = &self.saver {
             let _ = saver.send(what);
@@ -229,8 +359,26 @@ impl Library {
     }
 
     /// What refreshing has brought since last time.
-    pub fn update(&self) -> Option<Update> {
-        self.updates.1.try_recv().ok()
+    pub fn update(&mut self) -> Option<Update> {
+        let wanted = !self.wanted.is_empty() && !self.reading.load(Ordering::Relaxed);
+        if wanted || (self.again && !self.busy()) {
+            self.start();
+        }
+        let update = self.updates.1.try_recv().ok()?;
+        match &update {
+            Update::Channels(lineup) => {
+                self.count = lineup.playlists.len();
+                self.states.retain(|id, _| lineup.playlists.iter().any(|(own, _)| own == id));
+            }
+            Update::Doing(playlist, part) => self.states.entry(*playlist).or_default().doing = *part,
+            Update::Went(playlist, part, wrong) => {
+                let state = self.states.entry(*playlist).or_default();
+                let part = if *part == Part::Channels { &mut state.channels } else { &mut state.guide };
+                part.clone_from(wrong);
+            }
+            _ => {}
+        }
+        Some(update)
     }
 }
 
@@ -243,26 +391,57 @@ impl Drop for Library {
     }
 }
 
-fn save(file: &Path, all: &Receiver<Save>) {
+/// A number with commas in it, as "5,853".
+pub fn crowd(number: usize) -> String {
+    let digits = number.to_string();
+    let start = digits.len() % 3;
+    let (first, rest) = digits.split_at(start);
+    let threes = rest.as_bytes().chunks(3).map(|three| String::from_utf8_lossy(three));
+    let parts: Vec<_> = (!first.is_empty()).then(|| first.into()).into_iter().chain(threes).collect();
+    parts.join(",")
+}
+
+fn save(file: &Path, all: &Receiver<Save>, updates: &Sender<Update>) {
     let mut store = None;
     for what in all {
-        let keep = |store: &Store| match &what {
+        let keep = |store: &mut Store| match &what {
             Save::Setting(name, value) => store.set(name, value),
             Save::Favourite(channel, on) => store.set_favourite(channel.playlist, &channel.id, &channel.name, *on),
+            Save::Sound(channel, sound) => store.set_sound(channel.playlist, &channel.id, sound),
+            Save::Remove(playlist) => {
+                store.remove(*playlist)?;
+                log!("playlist {playlist} removed");
+                tell_channels(store, updates)
+            }
         };
-        let saved = match &store {
+        let saved = match &mut store {
             Some(store) => keep(store),
             None => Store::open(file).and_then(|new| keep(store.insert(new))),
         };
         if let Err(e) = saved {
-            let name = if let Save::Setting(name, _) = what { name } else { "a favourite" };
+            let name = match what {
+                Save::Setting(name, _) => name,
+                Save::Favourite(..) => "a favourite",
+                Save::Sound(..) => "a sound track",
+                Save::Remove(_) => "removing a playlist",
+            };
             log!("{name} wasn't saved: {e}");
         }
     }
 }
 
+/// How to refresh the guides.
+struct Guides<'a> {
+    playing: &'a Playing,
+    /// The playlists whose guides are looked at even if they aren't due.
+    wanted: &'a [i64],
+    days: i64,
+    updates: &'a Sender<Update>,
+}
+
 /// Refreshes the guides that are due. False if any couldn't be.
-fn refresh_guides(file: &Path, playing: &Playing, updates: &Sender<Update>) -> bool {
+fn refresh_guides(file: &Path, how: &Guides) -> bool {
+    let Guides { playing, wanted, days, updates } = *how;
     let opened = Store::open(file).and_then(|store| Ok((store.playlists()?, store)));
     let (playlists, mut store) = match opened {
         Ok(opened) => opened,
@@ -277,11 +456,19 @@ fn refresh_guides(file: &Path, playing: &Playing, updates: &Sender<Update>) -> b
     };
     for playlist in playlists.iter().filter(|p| p.address != TEST) {
         let folder = file.parent().unwrap_or(Path::new(""));
-        let around = Around { folder, playing, now: now(), changed: &changed };
+        let anyway = wanted.contains(&playlist.id);
+        let around = Around { folder, playing, now: now(), days, anyway, changed: &changed };
         let hidden = |why: &str| hide(why, &playlist.secrets());
+        let went = |wrong| {
+            let _ = updates.send(Update::Went(playlist.id, Part::Guide, wrong));
+        };
+        let _ = updates.send(Update::Doing(playlist.id, Some(Part::Guide)));
         match guide::refresh(&mut store, playlist, &around) {
             Ok(Outcome::NotDue) => {}
-            Ok(Outcome::Unchanged) => log!("guide for {}: the same as last time", playlist.name),
+            Ok(Outcome::Unchanged) => {
+                log!("guide for {}: the same as last time", playlist.name);
+                went(None);
+            }
             Ok(Outcome::Imported(s)) => {
                 log!(
                     "guide for {}: {} of {} programmes for {} of {} channels, {:.1} MB downloaded in {:.1} s and imported in {:.1} s, {:?} MB used",
@@ -295,29 +482,43 @@ fn refresh_guides(file: &Path, playing: &Playing, updates: &Sender<Update>) -> b
                     s.import.as_secs_f64(),
                     device::memory_used()
                 );
-                if let Some(trouble) = s.trouble {
-                    log!("guide for {}: {}", playlist.name, hidden(&trouble));
+                let trouble = s.trouble.map(|trouble| hidden(&trouble));
+                if let Some(trouble) = &trouble {
+                    log!("guide for {}: {trouble}", playlist.name);
                 }
+                went(trouble);
             }
             Err(why) => {
-                log!("guide for {}: FAILED {}", playlist.name, hidden(&why));
+                let why = hidden(&why);
+                log!("guide for {}: FAILED {why}", playlist.name);
+                went(Some(why));
                 fine = false;
             }
         }
+        let _ = updates.send(Update::Doing(playlist.id, None));
     }
     fine
 }
 
-fn refresh_one(playlist: &Playlist, file: &Path) -> Result<Lineup, String> {
+/// Tells the app of the channels as they are now. Several threads do this, so they take turns: the last
+/// to tell is always the last to have read them.
+fn tell_channels(store: &Store, updates: &Sender<Update>) -> store::Result<()> {
+    static TURN: Mutex<()> = Mutex::new(());
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
+    let _ = updates.send(Update::Channels(store.lineup()?));
+    Ok(())
+}
+
+fn refresh_one(playlist: &Playlist, file: &Path, updates: &Sender<Update>) -> Result<(), String> {
     let started = Instant::now();
     let new = refresh::fetch(playlist, &Closer::default())?;
     let read = started.elapsed().as_millis();
     let save = || {
         let mut store = Store::open(file)?;
         store.refreshed(playlist.id, &new, now())?;
-        store.lineup()
+        tell_channels(&store, updates)
     };
-    let lineup = save().map_err(|e| format!("it couldn't be saved: {e}"))?;
+    save().map_err(|e| format!("it couldn't be saved: {e}"))?;
     log!(
         "playlist {}: {} channels in {} categories, read in {read} ms and saved in {} ms",
         playlist.name,
@@ -325,7 +526,7 @@ fn refresh_one(playlist: &Playlist, file: &Path) -> Result<Lineup, String> {
         new.categories.len(),
         started.elapsed().as_millis() - read
     );
-    Ok(lineup)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -340,6 +541,33 @@ mod tests {
         assert_eq!(found.channels.len(), 1);
         assert_eq!(found.channels[0].name, "One HD");
         assert_eq!(found.channels[0].source.address, "http://tv.example/live/a/b/1.ts?x=1");
+    }
+
+    #[test]
+    fn numbers_have_commas() {
+        assert_eq!([0, 999, 1000, 5853, 1_234_567].map(crowd), ["0", "999", "1,000", "5,853", "1,234,567"]);
+    }
+
+    #[test]
+    fn a_playlists_file_counts_only_when_it_changes() {
+        let folder = std::env::temp_dir().join(format!("tellycine-library-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let open = || Library::with(Store::open(&folder.join("test.db")), folder.join("test.db"), &folder).unwrap();
+        let names = |library: &Library| -> Vec<String> { library.details().into_iter().map(|(p, _)| p.name).collect() };
+        let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+        // Channels to test with are only there while there's nothing else.
+        write("channels.txt", "One = http://h/1.ts");
+        assert_eq!(names(&open()), ["Test channels"]);
+        write("playlists.txt", "A = http://a\nB = http://b");
+        let mut library = open();
+        assert_eq!(names(&library), ["A", "B"]);
+        let first = library.details()[0].0.id;
+        library.store.remove(first).unwrap();
+        drop(library);
+        assert_eq!(names(&open()), ["B"]);
+        write("playlists.txt", "C = http://c");
+        assert_eq!(names(&open()), ["C", "B"]);
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]

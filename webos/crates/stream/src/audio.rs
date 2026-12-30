@@ -21,6 +21,12 @@ pub fn describe(codec: Codec, data: &[u8]) -> Option<Sound> {
             Codec::Aac if frame[0] == 0xFF && frame[1] & 0xF6 == 0xF0 => adts(frame),
             Codec::Ac3 if frame[..2] == [0x0B, 0x77] => ac3(frame),
             Codec::Eac3 if frame[..2] == [0x0B, 0x77] => eac3(frame),
+            // With another after it, as so little marks the start of one.
+            Codec::MpegAudio => mpeg_frame(frame)
+                .filter(|f| {
+                    frame.len() == f.length || frame.get(f.length..).is_some_and(|next| mpeg_frame(next).is_some())
+                })
+                .map(|f| f.sound),
             _ => None,
         }
     })
@@ -68,4 +74,74 @@ fn eac3(frame: &[u8]) -> Option<Sound> {
     };
     let layout = bits.take(3)?;
     Some(Sound { channels: DOLBY_CHANNELS[layout as usize] + u8::from(bits.bit()?), rate })
+}
+
+/// One frame of MPEG sound.
+pub struct MpegFrame {
+    pub sound: Sound,
+    /// In bytes, with its header.
+    pub length: usize,
+    /// For each channel.
+    pub samples: usize,
+}
+
+/// Reads the header of a frame of MPEG sound, Layer I, II or III.
+pub fn mpeg_frame(data: &[u8]) -> Option<MpegFrame> {
+    // In thousands of bits a second.
+    const RATES: [[usize; 14]; 5] = [
+        [32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448],
+        [32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384],
+        [32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320],
+        [32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256],
+        [8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160],
+    ];
+    let [0xFF, b, c, d, ..] = *data else { return None };
+    if b & 0xE0 != 0xE0 {
+        return None;
+    }
+    // Which halving of the sample rate it has, and which layer it is.
+    let halved = match b >> 3 & 3 {
+        3 => 0,
+        2 => 1,
+        0 => 2,
+        _ => return None,
+    };
+    let layer = 4 - usize::from(b >> 1 & 3);
+    let table = match (halved, layer) {
+        (_, 4) => return None,
+        (0, _) => layer - 1,
+        (_, 1) => 3,
+        _ => 4,
+    };
+    let bits = *RATES[table].get(usize::from(c >> 4).checked_sub(1)?)? * 1000;
+    let rate = *[44_100, 48_000, 32_000].get(usize::from(c >> 2 & 3))? >> halved;
+    let (padding, samples) = (usize::from(c >> 1 & 1), [384, 1152, if halved > 0 { 576 } else { 1152 }][layer - 1]);
+    let length = if layer == 1 { (12 * bits / rate + padding) * 4 } else { samples / 8 * bits / rate + padding };
+    let sound = Sound { channels: if d >> 6 == 3 { 1 } else { 2 }, rate: rate as u32 };
+    Some(MpegFrame { sound, length, samples })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mpeg_headers_give_the_length_of_a_frame() {
+        let read = |header: [u8; 4]| mpeg_frame(&header).map(|f| (f.sound.channels, f.sound.rate, f.length, f.samples));
+        // Layer II at 192 and 256 kb/s and 48 kHz, as broadcast; Layer III at 128 kb/s and 44.1 kHz.
+        assert_eq!(read([0xFF, 0xFD, 0xA4, 0x00]), Some((2, 48_000, 576, 1152)));
+        assert_eq!(read([0xFF, 0xFC, 0xC4, 0xC0]), Some((1, 48_000, 768, 1152)));
+        assert_eq!(read([0xFF, 0xFB, 0x92, 0x64]), Some((2, 44_100, 418, 1152)));
+        // At half the sample rate.
+        assert_eq!(read([0xFF, 0xF3, 0x84, 0x64]), Some((2, 24_000, 192, 576)));
+        for wrong in [
+            [0xFF, 0xFD, 0xF4, 0],
+            [0xFF, 0xFD, 0x04, 0],
+            [0xFF, 0xFD, 0xAC, 0],
+            [0xFF, 0xF9, 0xA4, 0],
+            [0xFF, 0x1D, 0xA4, 0],
+        ] {
+            assert_eq!(read(wrong), None, "{wrong:?}");
+        }
+    }
 }

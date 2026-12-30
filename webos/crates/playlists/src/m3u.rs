@@ -97,6 +97,12 @@ pub fn read(mut from: impl BufRead, mut entry: impl FnMut(Entry)) -> std::io::Re
     }
 }
 
+/// Whether it starts as addresses do, whatever kind they are: "http://", "rtp://".
+fn is_address(text: &str) -> bool {
+    let kind = text.split_once("://").map(|(kind, _)| kind);
+    kind.is_some_and(|kind| !kind.is_empty() && kind.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)))
+}
+
 fn build(info: Option<&str>, line: &str, mut entry: Entry) -> Option<Entry> {
     // Some playlists put headers after the address, as Kodi does: http://host/stream|User-Agent=x
     let (address, headers) = match line.split_once('|') {
@@ -110,7 +116,8 @@ fn build(info: Option<&str>, line: &str, mut entry: Entry) -> Option<Entry> {
             _ => {}
         }
     }
-    if address.is_empty() {
+    // Anything can be opened as a playlist, such as a web page or a channel's own video.
+    if !is_address(address) {
         return None;
     }
     entry.address = address.to_owned();
@@ -272,10 +279,19 @@ mod tests {
     }
 
     #[test]
+    fn what_isnt_an_address_isnt_a_channel() {
+        let page = "<!DOCTYPE html>\n<a href=\"http://h/x\">Sign in</a>\nplain words\n";
+        let video = "G@\u{0}\u{10}\u{0}\n\u{1}\u{2}//\n";
+        assert!(parse(page).1.is_empty() && parse(video).1.is_empty());
+        let list = "#EXTINF:-1,Gone\nnowhere\n#EXTINF:-1,Here\nrtp://239.0.0.1:5000\n";
+        assert_eq!(parse(list).1.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["Here"]);
+    }
+
+    #[test]
     fn damaged_text_doesnt_stop_it() {
         let (_, entries) =
             parse("#EXTINF:-1 tvg-id=\"open,Na\u{308}me\nhttp://x/1\n#EXTINF\nhttp://x/2\n|x=y\n#é\n=\n");
-        assert_eq!(entries.len(), 4);
+        assert_eq!(entries.len(), 2);
         let mut names = Vec::new();
         read(&b"#EXTINF:-1,Caf\xe9\nhttp://x/1\n"[..], |entry| names.push(entry.name)).unwrap();
         assert_eq!(names, ["Caf\u{fffd}"]);

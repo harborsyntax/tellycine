@@ -31,15 +31,7 @@ fn serve(pages: Vec<(&'static str, Vec<u8>)>) -> String {
 fn playlist(line: &str) -> Playlist {
     let (mut named, wrong) = file::read(line);
     assert!(wrong.is_empty());
-    let named = named.remove(0);
-    Playlist {
-        id: 1,
-        name: named.name,
-        address: named.address,
-        login: named.login,
-        refreshed: None,
-        guides: named.guides,
-    }
+    Playlist::new(&named.remove(0))
 }
 
 fn get(line: &str) -> Result<Fetched, String> {
@@ -116,4 +108,15 @@ fn a_zipped_playlist_is_unzipped() {
     zip.write_all(LIST.as_bytes()).unwrap();
     let server = serve(vec![("list.m3u.gz", zip.finish().unwrap())]);
     assert_eq!(get(&format!("Mine = http://{server}/list.m3u.gz")).unwrap().channels.len(), 2);
+}
+
+#[test]
+fn a_playlist_can_be_a_file() {
+    let file = std::env::temp_dir().join(format!("tellycine-list-{}.m3u", std::process::id()));
+    std::fs::write(&file, LIST).unwrap();
+    let line = format!("A = file://{}", file.display());
+    let found = get(&line).unwrap();
+    assert_eq!(found.channels[0].name, "One");
+    std::fs::remove_file(file).unwrap();
+    assert!(get(&line).err().unwrap().starts_with("the playlist's file couldn't be opened"));
 }

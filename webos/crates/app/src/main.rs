@@ -1,14 +1,20 @@
 //! Tellycine for LG webOS: live TV from your own playlists.
 
+mod adding;
 mod banner;
 mod browse;
 mod channels;
 mod decoder;
 mod guide;
+mod languages;
 mod lg;
 mod library;
 mod log;
 mod look;
+mod nerds;
+mod phone_page;
+mod settings;
+mod settings_view;
 mod times;
 mod tour;
 mod tuner;
@@ -20,11 +26,17 @@ use browse::{Browse, Did, View, World};
 use channels::{Channels, Mark};
 use guide::Guide;
 use library::{Library, Update};
-use platform::device;
+use nerds::Nerds;
+use phone_page::PhonePage;
 use platform::keys::Key;
 use platform::window::{Event, Window, key_name};
+use platform::{device, startup};
+use settings::{Asked, Facts, Page, Settings};
+use settings_view::SettingsShown;
+use std::collections::HashMap;
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use tour::{Do, Tour};
 use tuner::{Change, Tuner, WHOLE};
@@ -58,6 +70,9 @@ const LEFT_BUTTON: u8 = 1;
 const LAST: &str = "last channel";
 const PREVIOUS: &str = "previous channel";
 const LIST: &str = "last list";
+const NERDS: &str = "stats for nerds";
+const WITH_TV: &str = "start with the TV";
+const ON: &str = "on";
 
 fn main() -> ExitCode {
     let started = Instant::now();
@@ -96,6 +111,7 @@ fn run(started: Instant) -> Result<(), String> {
     log!("{} channels in {} playlists", lineup.channels.len(), lineup.playlists.len());
     let favourites = library.store.favourites().map_err(|e| format!("the favourites couldn't be read: {e}"))?;
     let favourites = favourites.into_iter().map(|(playlist, id, name)| Mark { playlist, id, name });
+    let sounds = library.store.sounds().map_err(|e| format!("the sound tracks couldn't be read: {e}"))?;
     let channels = Channels::new(lineup, favourites.collect());
     let window = Window::open("Tellycine", SIZE.0, SIZE.1)?;
     log!("window open");
@@ -106,6 +122,7 @@ fn run(started: Instant) -> Result<(), String> {
     } else {
         (asked("tour") || asked("public")).then(|| Tour::new(started))
     };
+    let setting = |name: &str| library.store.setting(name).ok().flatten();
     let mut app = App {
         window,
         canvas,
@@ -113,20 +130,28 @@ fn run(started: Instant) -> Result<(), String> {
         zap: Zap::new(channels, started),
         browse: Browse::new(started),
         guide: Guide::open(&library.file),
+        settings: None,
+        facts: Facts { with_tv: setting(WITH_TV).as_deref() == Some(ON), ..Facts::default() },
+        phone: None,
+        asking: None,
+        sounds: sounds.into_iter().map(|(playlist, id, sound)| ((playlist, id), sound)).collect(),
+        nerds: (setting(NERDS).as_deref() == Some(ON)).then(Nerds::default),
+        days: library.days,
         small: false,
         frames: Frames::default(),
         away: false,
         refreshed: None,
-        trouble: None,
         tour,
         pressed: None,
     };
-    let setting = |name: &str| library.store.setting(name).ok().flatten();
     let read = |name: &str| setting(name).and_then(|text| Mark::read(&text));
     app.zap.set_previous(read(PREVIOUS));
     app.zap.set_list(app.zap.channels.read(&setting(LIST).unwrap_or_default()));
     let action = app.zap.begin(read(LAST).as_ref(), started);
     app.act(action, &library);
+    if !library.has_playlists() {
+        app.open_settings(Page::Phone, &library);
+    }
     let result = app.watch(&mut library, started);
     app.tuner.finish(&app.window);
     result
@@ -185,6 +210,19 @@ struct App {
     zap: Zap,
     browse: Browse,
     guide: Guide,
+    /// The settings, over whatever else is open, and what they show.
+    settings: Option<Settings>,
+    facts: Facts,
+    /// The page for phones, while its address is on screen.
+    phone: Option<PhonePage>,
+    /// The TV's been asked to start with the app, or not to.
+    asking: Option<(bool, Receiver<Result<(), String>>)>,
+    /// The sound tracks that have been chosen, by the channel's playlist and id.
+    sounds: HashMap<(i64, String), String>,
+    /// There while they're showing.
+    nerds: Option<Nerds>,
+    /// How many days of the guide there are.
+    days: i64,
     /// The picture's in the guide's corner.
     small: bool,
     frames: Frames,
@@ -192,8 +230,6 @@ struct App {
     away: bool,
     /// When playlists were last looked at.
     refreshed: Option<Instant>,
-    /// Why the last refresh failed.
-    trouble: Option<String>,
     tour: Option<Tour>,
     /// When a key was pressed that hasn't shown on screen yet.
     pressed: Option<Instant>,
@@ -213,27 +249,45 @@ impl App {
             Some(Action::Open) => {
                 let Some(channel) = self.zap.current() else { return true };
                 log!("channel {}: {}", self.zap.number().unwrap_or(0), channel.name);
-                self.tuner.open(&channel.source);
                 library.remember(LAST, Mark::of(channel).write());
                 library.remember(LIST, self.zap.channels.write(self.zap.list()));
                 if let Some(previous) = self.zap.previous() {
                     library.remember(PREVIOUS, previous.write());
                 }
+                self.tune();
             }
         }
         true
     }
 
-    /// Has the channel list or guide do something.
-    fn browsing<R>(&mut self, what: impl FnOnce(&mut Browse, World) -> R) -> R {
-        let world = World {
+    /// Opens the current channel, with the sound track that's been chosen for it.
+    fn tune(&mut self) {
+        let Some(channel) = self.zap.current() else { return };
+        let chosen = self.sounds.get(&(channel.playlist, channel.id.clone())).cloned();
+        self.tuner.open(&channel.source, chosen);
+    }
+
+    /// What there is to know for the channel list and guide.
+    fn world(&self, now: Instant) -> World<'_> {
+        let (sounds, sound) = self.tuner.sounds();
+        World {
             channels: &self.zap.channels,
             guide: &self.guide,
             time: device::now(),
-            now: Instant::now(),
+            now,
             watching: self.zap.at(),
-        };
-        let done = what(&mut self.browse, world);
+            sounds,
+            sound,
+            nerds: self.nerds.is_some(),
+            days: self.days,
+        }
+    }
+
+    /// Has the channel list or guide do something.
+    fn browsing<R>(&mut self, what: impl FnOnce(&mut Browse, World) -> R) -> R {
+        let mut browse = std::mem::replace(&mut self.browse, Browse::new(Instant::now()));
+        let done = what(&mut browse, self.world(Instant::now()));
+        self.browse = browse;
         self.zap.browsing = self.browse.is_open();
         done
     }
@@ -261,12 +315,119 @@ impl App {
                 self.zap.say(if on { "Added to favourites" } else { "Removed from favourites" }, now);
                 true
             }
+            Some(Did::Sound(which)) => {
+                let name = self.tuner.sounds().0.get(which).cloned();
+                if let (Some(name), Some(sound), Some(channel)) =
+                    (name, self.tuner.choose_sound(which), self.zap.current().map(Mark::of))
+                {
+                    self.zap.say(&format!("Sound: {name}"), now);
+                    self.sounds.insert((channel.playlist, channel.id.clone()), sound.clone());
+                    library.set_sound(channel, sound);
+                }
+                true
+            }
+            Some(Did::Nerds) => {
+                self.show_nerds(self.nerds.is_none(), library);
+                true
+            }
+            Some(Did::Settings) => {
+                self.open_settings(Page::Main, library);
+                true
+            }
+        }
+    }
+
+    fn show_nerds(&mut self, on: bool, library: &Library) {
+        self.nerds = on.then(Nerds::default);
+        library.remember(NERDS, if on { ON } else { "off" }.into());
+    }
+
+    // The settings.
+
+    fn open_settings(&mut self, page: Page, library: &Library) {
+        self.settings = Some(Settings::open(page, Instant::now()));
+        self.settings_changed(library);
+    }
+
+    fn close_settings(&mut self, library: &mut Library) {
+        self.settings = None;
+        self.phone = None;
+        if self.days != library.days {
+            self.days = library.days;
+            library.refresh_guides();
+        }
+    }
+
+    /// Something that the settings show may have changed.
+    fn settings_changed(&mut self, library: &Library) {
+        let Some(settings) = &mut self.settings else { return };
+        self.facts = Facts {
+            playlists: library.details(),
+            days: library.days,
+            nerds: self.nerds.is_some(),
+            time: device::now(),
+            with_tv: self.facts.with_tv,
+        };
+        settings.changed(&self.facts);
+    }
+
+    fn settings_key(&mut self, key: Key, repeat: bool, library: &mut Library) {
+        let now = Instant::now();
+        let Some(asked) = self.settings.as_mut().and_then(|settings| settings.key(key, repeat, &self.facts, now))
+        else {
+            return;
+        };
+        match asked {
+            Asked::Closed => return self.close_settings(library),
+            Asked::Days(days) => library.set_days(days),
+            Asked::WithTv(on) => self.asking = Some((on, startup::set(ID, "Tellycine", on))),
+            Asked::Nerds(on) => self.show_nerds(on, library),
+            Asked::Refresh(playlist) => library.refresh_now(playlist),
+            Asked::Remove(playlist) => library.remove(playlist),
+        }
+        self.settings_changed(library);
+    }
+
+    /// Does what's due by now in the settings.
+    fn tend_settings(&mut self, library: &mut Library, now: Instant) {
+        if let Some((on, answer)) = &self.asking
+            && let Ok(answer) = answer.try_recv()
+        {
+            log!("starting with the TV {}: {answer:?}", if *on { "on" } else { "off" });
+            match answer {
+                Ok(()) => {
+                    self.facts.with_tv = *on;
+                    library.remember(WITH_TV, if *on { ON } else { "off" }.into());
+                }
+                Err(_) => self.zap.say("The TV didn't allow that", now),
+            }
+            self.asking = None;
+        }
+        let Some(settings) = &self.settings else { return };
+        if now >= settings.closes() {
+            return self.close_settings(library);
+        }
+        self.browse.touch(now);
+        match &mut self.phone {
+            _ if settings.page() != Page::Phone => self.phone = None,
+            Some(phone) => phone.update(library, now),
+            None => self.phone = Some(PhonePage::open(library, now)),
         }
     }
 
     /// A key's been pressed. False once it's time to leave.
-    fn key(&mut self, key: Key, repeat: bool, library: &Library) -> bool {
+    fn key(&mut self, key: Key, repeat: bool, library: &mut Library) -> bool {
         let now = Instant::now();
+        if self.settings.is_some() {
+            self.settings_key(key, repeat, library);
+            return true;
+        }
+        if key == Key::Ok && self.zap.current().is_none() {
+            if !repeat {
+                self.open_settings(if library.has_playlists() { Page::Main } else { Page::Phone }, library);
+            }
+            return true;
+        }
         let number = matches!(key, Key::Digit(_));
         if number && self.browse.view.is_none() {
             self.browsing(|browse, _| browse.close());
@@ -288,6 +449,9 @@ impl App {
     }
 
     fn key_up(&mut self, key: Key, library: &Library) -> bool {
+        if self.settings.is_some() {
+            return true;
+        }
         if self.browse.is_open() {
             let did = self.browsing(|browse, w| browse.release(key, w));
             return self.did(did, library);
@@ -303,25 +467,33 @@ impl App {
     fn point(&mut self, x: i32, y: i32) -> Option<Key> {
         let (width, height) = self.window.size();
         let (x, y) = (x as f32 * SIZE.0 as f32 / width as f32, y as f32 * SIZE.1 as f32 / height as f32);
+        if let Some(settings) = &mut self.settings {
+            return settings_view::point(settings, x, y, &self.facts, Instant::now());
+        }
         self.browsing(|browse, w| views::point(browse, x, y, w))
     }
 
-    fn screen(&self, now: Instant) -> Screen {
+    fn screen(&self, library: &Library, now: Instant) -> Screen {
+        let phone = self.phone.as_ref().map(|phone| phone.shown.clone());
+        let settings = self.settings.as_ref().map(|settings| SettingsShown::of(settings, &self.facts, phone));
+        let message = self.zap.message().map(str::to_owned);
         if self.zap.current().is_none() {
-            let notice = match &self.trouble {
-                Some(why) => ("Your channels couldn't be read", why.clone()),
+            let notice = match library.trouble() {
+                _ if !library.has_playlists() => {
+                    ("No channels yet", "Press OK to add a playlist from your phone.".into())
+                }
+                Some(why) => ("Your channels couldn't be read", why.to_owned()),
                 None => ("Getting your channels…", "This takes a moment the first time.".into()),
             };
-            return Screen {
-                notice: Some((notice.0.into(), notice.1)),
-                message: self.zap.message().map(str::to_owned),
-                ..Screen::default()
-            };
+            let notice = settings.is_none().then(|| (notice.0.into(), notice.1));
+            return Screen { notice, settings, message, ..Screen::default() };
         }
-        let (time, trouble) = (device::now(), self.tuner.trouble(now));
-        let world = World { channels: &self.zap.channels, guide: &self.guide, time, now, watching: self.zap.at() };
+        let trouble = self.tuner.trouble(now);
+        let world = self.world(now);
+        let time = world.time;
         let browse = Shown::of(&self.browse, world, trouble.clone());
-        let opacity = if self.browse.is_open() { 0.0 } else { self.zap.opacity(now) };
+        let open = self.browse.is_open() || settings.is_some();
+        let opacity = if open { 0.0 } else { self.zap.opacity(now) };
         let banner = self.zap.current().filter(|_| opacity > 0.0).map(|channel| {
             let channels = &self.zap.channels;
             let places: Vec<&str> =
@@ -348,8 +520,10 @@ impl App {
             browse,
             banner,
             typed: self.zap.typed().map(|(typed, name)| (typed.to_owned(), name.map(str::to_owned))),
-            message: self.zap.message().map(str::to_owned),
+            message,
             notice: None,
+            settings,
+            nerds: self.nerds.as_ref().filter(|_| !open).map(|nerds| nerds.lines.clone()).unwrap_or_default(),
         }
     }
 
@@ -389,22 +563,43 @@ impl App {
 
     /// Looks for playlists and guides that are due, once it won't slow the first channel down.
     fn refresh(&mut self, library: &mut Library, started: Instant, now: Instant) {
+        let mut changed = false;
         while let Some(update) = library.update() {
+            changed = true;
             match update {
                 Update::Channels(lineup) => {
-                    self.trouble = None;
-                    let first = self.zap.current().is_none();
                     let kept = self.browse.before(&self.zap.channels);
                     self.zap.set_lineup(lineup);
                     self.browsing(|browse, w| browse.after(kept, w));
-                    if first {
-                        let action = self.zap.begin(None, now);
-                        self.act(action, library);
+                    if self.zap.is_orphan() {
+                        self.zap.forget();
+                        self.tuner.stop();
+                    }
+                    match self.zap.current() {
+                        Some(channel) => self.tuner.renew(&channel.source),
+                        None => {
+                            let action = self.zap.begin(None, now);
+                            self.act(action, library);
+                        }
                     }
                 }
                 Update::Guide => self.guide.renew(),
-                Update::Failed(why) => self.trouble = Some(why),
+                Update::Added(name) => {
+                    // Its guide's due.
+                    library.refresh_guides();
+                    match (&mut self.phone, &mut self.settings) {
+                        (Some(phone), Some(settings)) => {
+                            phone.added(name);
+                            settings.touch(now);
+                        }
+                        _ => self.zap.say(&format!("Added {name}"), now),
+                    }
+                }
+                Update::Doing(..) | Update::Went(..) => {}
             }
+        }
+        if changed {
+            self.settings_changed(library);
         }
         library.playing.store(self.tuner.on(), Ordering::Relaxed);
         let look = if library.failed() { LOOK_AGAIN } else { LOOK };
@@ -418,7 +613,7 @@ impl App {
         }
     }
 
-    fn tour(&mut self, now: Instant, library: &Library) {
+    fn tour(&mut self, now: Instant, library: &mut Library) {
         let Some(mut tour) = self.tour.take() else { return };
         let result = || {
             let name = self.zap.current().map_or("nothing", |c| c.name.as_str());
@@ -458,6 +653,16 @@ impl App {
                 None => {}
             }
             self.refresh(library, started, now);
+            self.tend_settings(library, now);
+            if let Some(nerds) = &mut self.nerds {
+                nerds.update(now, || nerds::Now {
+                    format: self.tuner.format(),
+                    stats: self.tuner.stats(),
+                    opened: self.tuner.picture,
+                    window: size,
+                    memory: device::memory_used(),
+                });
+            }
             if !self.away {
                 let action = self.zap.tick(now);
                 self.act(action, library);
@@ -473,7 +678,7 @@ impl App {
                 self.tour(now, library);
             }
 
-            let screen = self.screen(now);
+            let screen = self.screen(library, now);
             if !self.away && shown.as_ref() != Some(&screen) {
                 self.draw(&screen);
                 if !std::mem::replace(&mut drawn, true) {
@@ -490,9 +695,11 @@ impl App {
 
             let fading = shown.as_ref().and_then(|s| s.banner.as_ref()).is_some_and(|b| b.opacity < 1.0);
             let moving = fading || self.browse.moving();
-            let busy = self.tuner.busy() || self.zap.current().is_none() || self.tour.is_some() || self.guide.waiting();
+            let getting = self.zap.current().is_none() && library.busy();
+            let busy = self.tuner.busy() || getting || self.tour.is_some() || self.guide.waiting();
             let longest = if busy { BUSY } else { IDLE };
-            let wakes = [self.zap.wakes(), self.browse.wakes()].into_iter().flatten().min();
+            let nerds = self.nerds.as_ref().and_then(Nerds::wakes);
+            let wakes = [self.zap.wakes(), self.browse.wakes(), nerds].into_iter().flatten().min();
             let until = wakes.map_or(longest, |at| at.saturating_duration_since(Instant::now()));
             // Drawing waits for the screen, so there's no need to while something moves.
             let mut wait = if moving { Duration::ZERO } else { until.clamp(Duration::from_millis(1), longest) };
@@ -531,8 +738,11 @@ impl App {
                     Event::PointerButton { button: LEFT_BUTTON, down, x, y } => {
                         self.tour = None;
                         // Anywhere on the picture is as good as OK.
-                        let key = if self.browse.is_open() { self.point(x, y) } else { Some(Key::Ok) };
+                        let open = self.browse.is_open() || self.settings.is_some();
+                        let key = if open { self.point(x, y) } else { Some(Key::Ok) };
                         let go = match key {
+                            // The settings take it when it's pressed, like the rest of the remote.
+                            Some(key) if self.settings.is_some() => !down || self.key(key, false, library),
                             Some(Key::Ok) if !down => self.key_up(Key::Ok, library),
                             Some(key) if down => self.key(key, false, library),
                             _ => true,
@@ -543,7 +753,9 @@ impl App {
                     }
                     Event::Wheel { y } if y != 0 => {
                         let down = y < 0;
-                        if self.browse.is_open() {
+                        if self.settings.is_some() {
+                            self.settings_key(if down { Key::Down } else { Key::Up }, true, library);
+                        } else if self.browse.is_open() {
                             self.browsing(|browse, w| browse.wheel(down, w));
                         } else if !self.key(if down { Key::Down } else { Key::Up }, false, library) {
                             return Ok(());
@@ -561,13 +773,14 @@ impl App {
                         log!("in the background");
                         self.away = true;
                         self.browsing(|browse, _| browse.close());
+                        self.close_settings(library);
                         self.tuner.stop();
                     }
                     Event::Lifecycle(IN_FRONT) => {
                         log!("in front");
                         shown = None;
-                        if let (true, Some(channel)) = (std::mem::take(&mut self.away), self.zap.current()) {
-                            self.tuner.open(&channel.source);
+                        if std::mem::take(&mut self.away) {
+                            self.tune();
                         }
                         self.zap.trouble(Instant::now());
                         self.refreshed = None;

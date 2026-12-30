@@ -1,7 +1,7 @@
 //! How the channel list, the guide, the categories and a channel's options look, and what's where on
 //! them for the pointer.
 
-use crate::browse::{Browse, GUIDE_ROWS, Item, LIST_ROWS, MENU_ROWS, Options, View, WINDOW, World};
+use crate::browse::{Browse, Choice, GUIDE_ROWS, Item, LIST_ROWS, MENU_ROWS, Options, View, WINDOW, World};
 use crate::guide::{Programme, Schedule};
 use crate::look::{
     ACCENT, BACK, CHIP, FAINT, FAINT_ON_LIT, LATER, LEFT, LIT, ON_LIT, ON_NOW, RIGHT, SHADE, SOLID, TEXT, UNKNOWN,
@@ -87,8 +87,7 @@ struct OptionsShown {
     channel: String,
     programme: Option<Programme>,
     times: String,
-    favourite: bool,
-    items: &'static [Item],
+    items: Vec<String>,
     at: usize,
 }
 
@@ -191,10 +190,13 @@ impl Shown {
         if let Some(menu) = &browse.menu {
             let first = menu.top.at as usize;
             let rows = (first..(first + MENU_ROWS + 1).min(menu.lists.len())).map(|i| {
-                let (list, count) = menu.lists[i];
+                let (place, lit) = (i as f32 - menu.top.at, i == menu.at);
+                let Choice::List(list, count) = menu.lists[i] else {
+                    return (place, "Settings".into(), String::new(), lit, false);
+                };
                 let beside = w.channels.from(list).map_or_else(|| count.to_string(), str::to_owned);
                 let name = w.channels.name(list).to_owned();
-                (i as f32 - menu.top.at, name, beside, i == menu.at, list == browse.list)
+                (place, name, beside, lit, list == browse.list)
             });
             out.menu = Some(MenuShown { rows: rows.collect() });
         }
@@ -203,8 +205,7 @@ impl Shown {
                 channel: w.channels.get(*channel).map(|c| c.name.clone()).unwrap_or_default(),
                 times: programme.as_ref().map(|p| times(p, w.time)).unwrap_or_default(),
                 programme: programme.clone(),
-                favourite: w.channels.is_favourite(*channel),
-                items,
+                items: items.iter().map(|item| option(*item, *channel, w)).collect(),
                 at: *at,
             });
         }
@@ -298,6 +299,22 @@ impl MenuShown {
     }
 }
 
+/// What one of the options says.
+fn option(item: Item, channel: usize, w: World) -> String {
+    let sound = |which: Option<usize>| which.and_then(|which| w.sounds.get(which)).map_or("", String::as_str);
+    match item {
+        Item::Watch => "Watch this channel".into(),
+        Item::Favourite if w.channels.is_favourite(channel) => "Remove from favourites".into(),
+        Item::Favourite => "Add to favourites".into(),
+        Item::Sounds => format!("Sound: {}", sound(w.sound)),
+        Item::Sound(which) if w.sound == Some(which) => format!("{} (playing)", sound(Some(which))),
+        Item::Sound(which) => sound(Some(which)).into(),
+        Item::Nerds if w.nerds => "Hide stats for nerds".into(),
+        Item::Nerds => "Stats for nerds".into(),
+        Item::Settings => "Settings".into(),
+    }
+}
+
 /// The options' box, and where the first of them is.
 fn options_box(programme: bool, items: usize) -> ([f32; 4], f32) {
     let items = ITEM_PITCH * items as f32;
@@ -327,12 +344,8 @@ impl OptionsShown {
             let y = first + i as f32 * ITEM_PITCH;
             let lit = i == self.at;
             canvas.round([left - 20.0, y, room + 40.0, ITEM_PITCH - 8.0], 14.0, if lit { LIT } else { LATER });
-            let text = match item {
-                Item::Watch => "Watch this channel",
-                Item::Favourite if self.favourite => "Remove from favourites",
-                Item::Favourite => "Add to favourites",
-            };
-            canvas.text(left + 8.0, y + 44.0, PLAIN, if lit { ON_LIT } else { TEXT }, text);
+            let item = canvas.shorten(PLAIN, item, room);
+            canvas.text(left + 8.0, y + 44.0, PLAIN, if lit { ON_LIT } else { TEXT }, &item);
         }
     }
 }

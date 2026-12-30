@@ -2,7 +2,7 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** milestones 0 and 1 are done. Milestones 2 and 3 are built and measured, and in use with a full playlist and guide. Still to check is a run of more than 12 minutes.
+**Status:** milestones 0 and 1 are done. Milestones 2 and 3 are built and measured, and in use with a full playlist and guide. Milestone 4 is built and tested on a PC, and still has to be tried on the TV: MPEG sound, starting with the TV, and whether phones can reach its page. Also still to check is a run of more than 12 minutes.
 
 **The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
 
@@ -97,7 +97,9 @@ No pictures were dropped. B took 1.0 to 1.6 seconds to say it was playing, on an
 - **The provider sends 10 to 45 seconds of video at once**, so playback starts that far behind live. We can choose where in it to start. The app holds at most 24 MB of it.
 - **The decoder's half second is LG's.** Its low-latency setting (`contentsType` `WEBRTC`) shows a picture in 0.2 seconds, but plays as fast as it's fed. Pacing it ourselves would save about 0.3 seconds and risk uneven motion, so it's left as a later experiment.
 - **Settings that made no difference:** `lowDelayMode`, smaller buffers, `pauseAtDecodeTime` off, no sound, `showPrerollFrame`, `videoRenderQueueThreshold`, `useCurrentTimeWithSystemClock`, `forcedPrerollOnPause` and `timeStampMode`.
-- **Not tested on the TV:** interlaced channels, as there were none to try. **Not supported yet:** MPEG Layer II sound, which plays silently with "No sound" in the banner, joined-up Arabic writing, and HLS, which goes to LG's player (B) by itself.
+- **Not tested on the TV:** interlaced channels, as there were none to try. **Not supported yet:** joined-up Arabic writing, and HLS, which goes to LG's player (B) by itself, without a choice of sound track.
+- **MPEG Layer II sound is decoded by the app** and passed on as plain samples, as neither Kodi nor SS4S passes it to the TV as it is. That's still to be heard on the TV.
+- **Changing sound track opens the channel again**, as webOS 5 can't change its decoder's sound format while playing.
 - **Closing the app makes the TV fall back to its last input.** A device there can wake and take the screen again, a few seconds after the app is reopened. The app waits in the background and carries on when it's back in front.
 
 ## First version
@@ -117,6 +119,7 @@ webos/
     store/             SQLite database, refreshes
     stream/            HTTP, MPEG-TS, HLS, buffering
     player/            channel changes, reconnects, timings
+    phone/             the page for phones, and its web server
     ui/                drawing, text, focus, screens
     platform/          window, remote, Starfish and LG's own player; on a PC, just a window
     app/

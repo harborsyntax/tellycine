@@ -106,6 +106,10 @@ impl Channels {
         (self.lineup.playlists.len() > 1).then_some(&found.1)
     }
 
+    pub fn has_playlist(&self, id: i64) -> bool {
+        self.lineup.playlists.iter().any(|(own, _)| *own == id)
+    }
+
     pub fn is_favourite(&self, at: usize) -> bool {
         self.favourite.get(at).copied().unwrap_or_default()
     }

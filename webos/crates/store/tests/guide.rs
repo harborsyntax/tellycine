@@ -28,6 +28,7 @@ struct Try {
     pages: Arc<Mutex<Pages>>,
     store: Store,
     playing: Playing,
+    days: i64,
     changes: Cell<usize>,
 }
 
@@ -64,7 +65,7 @@ impl Try {
             }
         });
         let store = Store::open(&folder.join("test.db")).unwrap();
-        Try { folder, address, pages, store, playing: Playing::default(), changes: Cell::new(0) }
+        Try { folder, address, pages, store, playing: Playing::default(), days: 3, changes: Cell::new(0) }
     }
 
     fn serve(&self, path: &'static str, body: impl Into<Vec<u8>>, version: Option<&'static str>) {
@@ -81,8 +82,8 @@ impl Try {
     /// Makes one playlist with these guides, and channels with these guide ids.
     fn playlist(&mut self, guides: &[&str], ids: &[&str]) {
         let guides = guides.iter().map(|path| format!("{}{path}", self.address)).collect();
-        let named = Named { name: "One".into(), address: "http://one".into(), login: None, guides };
-        self.store.set_playlists(&[named]).unwrap();
+        let named = Named { name: "One".into(), address: "http://one".into(), login: None, guides, combine: false };
+        self.store.add_playlists(&[named]).unwrap();
         let channel = |id: &&str| Found { id: (*id).into(), guide_id: Some((*id).into()), ..Found::default() };
         let channels = ids.iter().map(channel).collect();
         self.store.refreshed(1, &Fetched { channels, ..Fetched::default() }, NOW).unwrap();
@@ -91,7 +92,14 @@ impl Try {
     fn refresh(&mut self, now: i64) -> Result<Outcome, String> {
         let playlist: Playlist = self.store.playlists().unwrap().remove(0);
         let changed = || self.changes.set(self.changes.get() + 1);
-        let around = Around { folder: &self.folder, playing: &self.playing, now, changed: &changed };
+        let around = Around {
+            folder: &self.folder,
+            playing: &self.playing,
+            now,
+            days: self.days,
+            anyway: false,
+            changed: &changed,
+        };
         refresh(&mut self.store, &playlist, &around)
     }
 
@@ -201,6 +209,17 @@ fn a_guide_with_more_ahead_is_imported_again_as_time_passes() {
 }
 
 #[test]
+fn keeping_more_days_imports_it_again() {
+    let mut t = Try::new("days");
+    t.playlist(&["/a.xml"], &["a"]);
+    t.serve("/a.xml", guide(&[("a", 0, "Now"), ("a", 80, "Later")]), Some("v1"));
+    t.imported(NOW);
+    t.days = 5;
+    t.imported(NOW + 60);
+    assert_eq!(t.on("a"), ["0-1: Now", "80-81: Later"]);
+}
+
+#[test]
 fn the_old_guide_stays_when_the_new_one_is_no_good() {
     let mut t = Try::new("bad");
     t.playlist(&["/a.xml"], &["a"]);
@@ -255,11 +274,15 @@ fn whats_left_of_refreshes_that_were_cut_short_is_deleted() {
     t.playlist(&["/a.xml"], &["a"]);
     t.serve("/a.xml", guide(&[("a", 0, "Now")]), None);
     t.imported(NOW);
-    for name in ["guide-1-5.db", "guide-1-0.part", "else.db"] {
+    let file = format!("file://{}", t.folder.join("playlist-2.m3u").display());
+    let named = Named { name: "File".into(), address: file, login: None, guides: Vec::new(), combine: false };
+    t.store.add(&named, &Fetched::default(), NOW).unwrap();
+    for name in ["guide-1-5.db", "guide-1-0.part", "else.db", "playlist-1.m3u", "playlist-2.m3u"] {
         std::fs::write(t.folder.join(name), "x").unwrap();
     }
     tidy(&t.store, &t.folder).unwrap();
     assert_eq!((t.files(), t.on("a").len()), (1, 1));
+    assert!(!t.folder.join("playlist-1.m3u").exists() && t.folder.join("playlist-2.m3u").exists());
     assert!(t.folder.join("else.db").exists());
 }
 

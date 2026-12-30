@@ -15,7 +15,7 @@ use std::path::Path;
 use stream::http::Source;
 
 /// Added to only at the end: each is run once, in order.
-const VERSIONS: [&str; 2] = [
+const VERSIONS: [&str; 3] = [
     "
     CREATE TABLE playlists (
         id INTEGER PRIMARY KEY,
@@ -79,6 +79,17 @@ const VERSIONS: [&str; 2] = [
         PRIMARY KEY (playlist, id)
     ) WITHOUT ROWID;
 ",
+    "
+    -- Whether the provider's own guides are used as well as the ones given.
+    ALTER TABLE playlists ADD COLUMN combine INTEGER NOT NULL DEFAULT 0;
+    -- The sound track chosen for a channel, in the player's own terms.
+    CREATE TABLE sounds (
+        playlist INTEGER NOT NULL REFERENCES playlists ON DELETE CASCADE,
+        id TEXT NOT NULL,
+        sound TEXT NOT NULL,
+        PRIMARY KEY (playlist, id)
+    ) WITHOUT ROWID;
+",
 ];
 
 #[derive(Clone, PartialEq)]
@@ -90,11 +101,35 @@ pub struct Playlist {
     pub login: Option<(String, String)>,
     /// When its channels were last read, in seconds since 1970.
     pub refreshed: Option<i64>,
-    /// Links to the guides to use: the ones given with it, or failing that the provider's own.
+    /// Links to the guides to use: the ones given with it, the provider's own, or both.
     pub guides: Vec<String>,
 }
 
+/// How a playlist's doing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Details {
+    pub id: i64,
+    pub name: String,
+    pub channels: usize,
+    /// When its channels were last read, and its guide last known to be up to date, in seconds since
+    /// 1970.
+    pub refreshed: Option<i64>,
+    pub guide: Option<i64>,
+}
+
 impl Playlist {
+    /// One that hasn't been added yet, to read it first.
+    pub fn new(named: &file::Named) -> Playlist {
+        Playlist {
+            id: 0,
+            name: named.name.clone(),
+            address: named.address.clone(),
+            login: named.login.clone(),
+            refreshed: None,
+            guides: named.guides.clone(),
+        }
+    }
+
     /// The Xtream account it's from: as typed, or the one in an M3U link.
     pub fn account(&self) -> Option<Login> {
         match &self.login {
@@ -166,52 +201,100 @@ impl Store {
         Ok(Store(db))
     }
 
-    /// Makes these the playlists. One that was there already keeps its channels. If it has the same
-    /// name but a new address or login, as when a provider moves, it only keeps its favourites, and its
-    /// channels have to be read again.
-    pub fn set_playlists(&mut self, playlists: &[file::Named]) -> Result<()> {
+    /// Adds these playlists, ahead of any others. One that's here already keeps its channels. If it has
+    /// the same name but a new address or login, as when a provider moves, it only keeps its favourites
+    /// and choices, and its channels have to be read again. Gives their ids.
+    pub fn add_playlists(&mut self, playlists: &[file::Named]) -> Result<Vec<i64>> {
         let old = self.playlists()?;
         let change = self.0.transaction()?;
-        let mut kept = Vec::new();
-        for (position, new) in playlists.iter().enumerate() {
-            let same = old.iter().find(|o| o.address == new.address && o.login == new.login && !kept.contains(&o.id));
+        let mut added: Vec<i64> = Vec::new();
+        for new in playlists {
+            let same = old.iter().find(|o| o.address == new.address && o.login == new.login && !added.contains(&o.id));
             if let Some(same) = same {
                 change.execute(
-                    "UPDATE playlists SET name = ?, position = ?, own_guides = ? WHERE id = ?",
-                    params![new.name, position, new.guides.join("\n"), same.id],
+                    "UPDATE playlists SET name = ?, own_guides = ?, combine = ? WHERE id = ?",
+                    params![new.name, new.guides.join("\n"), new.combine, same.id],
                 )?;
-                kept.push(same.id);
+                added.push(same.id);
                 continue;
             }
             let (username, password) = new.login.clone().unzip();
             let gone = |o: &Playlist| !playlists.iter().any(|n| n.address == o.address && n.login == o.login);
-            let moved = old.iter().find(|o| o.name == new.name && gone(o) && !kept.contains(&o.id));
+            let moved = old.iter().find(|o| o.name == new.name && gone(o) && !added.contains(&o.id));
             if let Some(moved) = moved {
                 change.execute(
-                    "UPDATE playlists SET address = ?, username = ?, password = ?, position = ?, own_guides = ?,
+                    "UPDATE playlists SET address = ?, username = ?, password = ?, own_guides = ?, combine = ?,
                      guides = '', refreshed = NULL WHERE id = ?",
-                    params![new.address, username, password, position, new.guides.join("\n"), moved.id],
+                    params![new.address, username, password, new.guides.join("\n"), new.combine, moved.id],
                 )?;
                 change.execute("DELETE FROM channels WHERE playlist = ?", [moved.id])?;
                 change.execute("DELETE FROM categories WHERE playlist = ?", [moved.id])?;
-                kept.push(moved.id);
+                added.push(moved.id);
             } else {
                 change.execute(
-                    "INSERT INTO playlists (name, address, username, password, position, own_guides)
-                     VALUES (?, ?, ?, ?, ?, ?)",
-                    params![new.name, new.address, username, password, position, new.guides.join("\n")],
+                    // An id that hasn't been used before, as a refresh of one that's gone may still be going.
+                    "INSERT INTO playlists (id, name, address, username, password, position, own_guides, combine)
+                     VALUES (1 + max(
+                             coalesce((SELECT max(id) FROM playlists), 0),
+                             coalesce((SELECT CAST(value AS INTEGER) FROM settings WHERE name = 'highest playlist'), 0)
+                         ), ?, ?, ?, ?, 0, ?, ?)",
+                    params![new.name, new.address, username, password, new.guides.join("\n"), new.combine],
                 )?;
+                added.push(change.last_insert_rowid());
             }
         }
-        for old in old.iter().filter(|o| !kept.contains(&o.id)) {
-            change.execute("DELETE FROM playlists WHERE id = ?", [old.id])?;
+        let others = old.iter().map(|o| o.id).filter(|id| !added.contains(id));
+        for (position, id) in added.iter().copied().chain(others).enumerate() {
+            change.execute("UPDATE playlists SET position = ? WHERE id = ?", params![position, id])?;
         }
-        change.commit()
+        change.commit()?;
+        Ok(added)
+    }
+
+    /// Adds a playlist after the others, with the channels that have been read from it. One that's here
+    /// already is updated where it is.
+    pub fn add(&mut self, new: &file::Named, channels: &Fetched, now: i64) -> Result<i64> {
+        let order: Vec<i64> = self.playlists()?.iter().map(|p| p.id).collect();
+        let id = self.add_playlists(std::slice::from_ref(new))?[0];
+        let last = order.iter().position(|old| *old == id).unwrap_or(order.len());
+        let others = order.iter().filter(|old| **old != id);
+        let order: Vec<i64> = others.clone().take(last).chain([&id]).chain(others.skip(last)).copied().collect();
+        for (position, id) in order.iter().enumerate() {
+            self.0.execute("UPDATE playlists SET position = ? WHERE id = ?", params![position, id])?;
+        }
+        self.refreshed(id, channels, now)?;
+        Ok(id)
+    }
+
+    /// Removes a playlist and everything that goes with it.
+    pub fn remove(&mut self, playlist: i64) -> Result<()> {
+        let highest = self.setting("highest playlist")?.and_then(|id| id.parse().ok()).unwrap_or(0).max(playlist);
+        self.set("highest playlist", &highest.to_string())?;
+        self.0.execute("DELETE FROM playlists WHERE id = ?", [playlist]).map(|_| ())
+    }
+
+    pub fn details(&self) -> Result<Vec<Details>> {
+        let mut query = self.0.prepare(
+            "SELECT id, name, (SELECT count(*) FROM channels WHERE playlist = p.id), refreshed,
+                 (SELECT checked FROM guides WHERE playlist = p.id)
+             FROM playlists AS p ORDER BY position",
+        )?;
+        let rows = query.query_map([], |row| {
+            Ok(Details {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                channels: row.get(2)?,
+                refreshed: row.get(3)?,
+                guide: row.get(4)?,
+            })
+        })?;
+        rows.collect()
     }
 
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
         let mut query = self.0.prepare(
-            "SELECT id, name, address, username, password, refreshed, iif(own_guides = '', guides, own_guides)
+            "SELECT id, name, address, username, password, refreshed,
+                 iif(own_guides = '', guides, own_guides || iif(combine, char(10) || guides, ''))
              FROM playlists ORDER BY position",
         )?;
         let rows = query.query_map([], |row| {
@@ -227,9 +310,16 @@ impl Store {
         rows.collect()
     }
 
-    /// Swaps in a playlist's new channels, all at once.
+    /// Swaps in a playlist's new channels, all at once. Nothing happens if it's been removed meanwhile.
     pub fn refreshed(&mut self, playlist: i64, new: &Fetched, now: i64) -> Result<()> {
         let change = self.0.transaction()?;
+        let there = change.execute(
+            "UPDATE playlists SET refreshed = ?, guides = ?, connections = ? WHERE id = ?",
+            params![now, new.guides.join("\n"), new.connections, playlist],
+        )?;
+        if there == 0 {
+            return Ok(());
+        }
         change.execute("DELETE FROM channels WHERE playlist = ?", [playlist])?;
         change.execute("DELETE FROM categories WHERE playlist = ?", [playlist])?;
         {
@@ -260,10 +350,6 @@ impl Store {
                     c.catchup.days,
                 ])?;
             }
-            change.execute(
-                "UPDATE playlists SET refreshed = ?, guides = ?, connections = ? WHERE id = ?",
-                params![now, new.guides.join("\n"), new.connections, playlist],
-            )?;
         }
         change.commit()
     }
@@ -322,6 +408,17 @@ impl Store {
         Ok(())
     }
 
+    /// The sound tracks chosen: their channels' playlists and ids, and which.
+    pub fn sounds(&self) -> Result<Vec<(i64, String, String)>> {
+        let mut query = self.0.prepare("SELECT playlist, id, sound FROM sounds")?;
+        query.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?.collect()
+    }
+
+    pub fn set_sound(&self, playlist: i64, id: &str, sound: &str) -> Result<()> {
+        let add = "INSERT OR REPLACE INTO sounds (playlist, id, sound) VALUES (?, ?, ?)";
+        self.0.execute(add, params![playlist, id, sound]).map(|_| ())
+    }
+
     pub fn setting(&self, name: &str) -> Result<Option<String>> {
         self.0.query_row("SELECT value FROM settings WHERE name = ?", [name], |row| row.get(0)).optional()
     }
@@ -337,7 +434,7 @@ mod tests {
     use crate::refresh::Found;
 
     fn named(name: &str, address: &str) -> file::Named {
-        file::Named { name: name.into(), address: address.into(), login: None, guides: Vec::new() }
+        file::Named { name: name.into(), address: address.into(), login: None, guides: Vec::new(), combine: false }
     }
 
     fn fetched(names: &[&str]) -> Fetched {
@@ -363,7 +460,7 @@ mod tests {
     #[test]
     fn playlists_keep_their_channels_until_refreshed_or_removed() {
         let mut store = Store::in_memory().unwrap();
-        store.set_playlists(&[named("One", "http://one"), named("Two", "http://two")]).unwrap();
+        store.add_playlists(&[named("One", "http://one"), named("Two", "http://two")]).unwrap();
         let ids: Vec<i64> = store.playlists().unwrap().iter().map(|p| p.id).collect();
         store.refreshed(ids[0], &fetched(&["a", "b", "c"]), 7).unwrap();
         store.refreshed(ids[1], &fetched(&["d", "e"]), 7).unwrap();
@@ -374,30 +471,61 @@ mod tests {
         assert_eq!(*sport(4), Category { playlist: ids[1], name: "Sport".into() });
         assert_eq!(lineup.channels[4].number, Some(102));
 
-        // Renamed and moved, one is the same; the other has gone, and a new one has nothing yet.
-        store.set_playlists(&[named("New", "http://new"), named("Second", "http://two")]).unwrap();
-        assert_eq!(names(&store), ["d", "e"]);
+        // Renamed and moved, one is the same; a new one has nothing yet; the other stays, after them.
+        store.add_playlists(&[named("New", "http://new"), named("Second", "http://two")]).unwrap();
+        assert_eq!(names(&store), ["d", "e", "a", "b", "c"]);
         let playlists = store.playlists().unwrap();
         assert_eq!((playlists[1].id, playlists[1].name.as_str()), (ids[1], "Second"));
         assert_eq!((playlists[0].refreshed, playlists[1].refreshed), (None, Some(7)));
 
         store.refreshed(ids[1], &fetched(&["f"]), 8).unwrap();
+        store.remove(ids[0]).unwrap();
         assert_eq!(names(&store), ["f"]);
+        // A refresh that was under way when it was removed.
+        store.refreshed(ids[0], &fetched(&["g"]), 9).unwrap();
+        assert_eq!(names(&store), ["f"]);
+    }
+
+    #[test]
+    fn one_added_goes_last_and_one_changed_stays_put() {
+        let mut store = Store::in_memory().unwrap();
+        store.add(&named("One", "http://one"), &fetched(&["a"]), 7).unwrap();
+        store.add(&named("Two", "http://two"), &fetched(&["b"]), 7).unwrap();
+        store.add(&named("Three", "http://three"), &fetched(&["c"]), 7).unwrap();
+        assert_eq!(names(&store), ["a", "b", "c"]);
+        store.add(&named("Two", "http://elsewhere"), &fetched(&["d", "e"]), 8).unwrap();
+        assert_eq!(names(&store), ["a", "d", "e", "c"]);
+        let details = store.details().unwrap();
+        let two = Details { id: 2, name: "Two".into(), channels: 2, refreshed: Some(8), guide: None };
+        assert_eq!((details.len(), &details[1]), (3, &two));
+    }
+
+    #[test]
+    fn a_channels_sound_is_kept_until_its_playlist_goes() {
+        let mut store = Store::in_memory().unwrap();
+        store.add(&named("One", "http://one"), &fetched(&["a"]), 7).unwrap();
+        store.set_sound(1, "id a", "first").unwrap();
+        store.set_sound(1, "id a", "second").unwrap();
+        assert_eq!(store.sounds().unwrap(), [(1, "id a".into(), "second".into())]);
+        store.remove(1).unwrap();
+        assert!(store.sounds().unwrap().is_empty());
+        // Its id isn't used again.
+        assert_eq!(store.add(&named("Two", "http://two"), &fetched(&["a"]), 7).unwrap(), 2);
     }
 
     #[test]
     fn a_provider_that_moves_keeps_its_favourites() {
         let mut store = Store::in_memory().unwrap();
-        store.set_playlists(&[named("One", "http://one"), named("Two", "http://two")]).unwrap();
+        store.add_playlists(&[named("One", "http://one"), named("Two", "http://two")]).unwrap();
         store.refreshed(1, &fetched(&["a", "b"]), 7).unwrap();
         store.refreshed(2, &fetched(&["c"]), 7).unwrap();
         store.set_favourite(1, "a", "a", true).unwrap();
-        store.set_playlists(&[named("One", "http://elsewhere"), named("Two", "http://two")]).unwrap();
+        store.add_playlists(&[named("One", "http://elsewhere"), named("Two", "http://two")]).unwrap();
         assert_eq!((names(&store), store.favourites().unwrap().len()), (vec!["c".to_owned()], 1));
         let moved = &store.playlists().unwrap()[0];
         assert_eq!((moved.id, moved.address.as_str(), moved.refreshed), (1, "http://elsewhere", None));
         // Swapping names isn't moving.
-        store.set_playlists(&[named("Two", "http://elsewhere"), named("One", "http://two")]).unwrap();
+        store.add_playlists(&[named("Two", "http://elsewhere"), named("One", "http://two")]).unwrap();
         let ids: Vec<i64> = store.playlists().unwrap().iter().map(|p| p.id).collect();
         assert_eq!((ids, names(&store)), (vec![1, 2], vec!["c".to_owned()]));
     }
@@ -406,22 +534,25 @@ mod tests {
     fn guides_given_replace_the_providers_own() {
         let mut store = Store::in_memory().unwrap();
         let mut playlist = named("One", "http://one");
-        store.set_playlists(&[playlist.clone()]).unwrap();
+        store.add_playlists(&[playlist.clone()]).unwrap();
         assert!(store.playlists().unwrap()[0].guides.is_empty());
         let new = Fetched { guides: vec!["http://g/1".into(), "http://g/2".into()], ..fetched(&["a"]) };
         store.refreshed(1, &new, 7).unwrap();
         assert_eq!(store.playlists().unwrap()[0].guides, ["http://g/1", "http://g/2"]);
         playlist.guides = vec!["http://mine".into()];
-        store.set_playlists(&[playlist]).unwrap();
-        let playlist = &store.playlists().unwrap()[0];
-        assert_eq!((playlist.guides.len(), playlist.refreshed), (1, Some(7)));
-        assert!(playlist.secrets().contains("http://mine"));
+        store.add_playlists(&[playlist.clone()]).unwrap();
+        let kept = &store.playlists().unwrap()[0];
+        assert_eq!((kept.guides.len(), kept.refreshed), (1, Some(7)));
+        assert!(kept.secrets().contains("http://mine"));
+        playlist.combine = true;
+        store.add_playlists(&[playlist]).unwrap();
+        assert_eq!(store.playlists().unwrap()[0].guides, ["http://mine", "http://g/1", "http://g/2"]);
     }
 
     #[test]
     fn favourites_go_by_id_or_name() {
         let mut store = Store::in_memory().unwrap();
-        store.set_playlists(&[named("One", "http://one")]).unwrap();
+        store.add_playlists(&[named("One", "http://one")]).unwrap();
         store.set_favourite(1, "x", "BBC One", true).unwrap();
         store.set_favourite(1, "x", "BBC One", true).unwrap();
         store.set_favourite(1, "y", "ITV", true).unwrap();
@@ -429,7 +560,7 @@ mod tests {
         store.set_favourite(1, "new x", "BBC One", false).unwrap();
         assert_eq!(store.favourites().unwrap(), [(1, "y".into(), "ITV".into())]);
         // They go with their playlist.
-        store.set_playlists(&[]).unwrap();
+        store.remove(1).unwrap();
         assert!(store.favourites().unwrap().is_empty());
     }
 
@@ -449,7 +580,7 @@ mod tests {
             .unwrap();
         }
         let mut store = Store::open(&file).unwrap();
-        store.set_playlists(&[named("One", "http://one")]).unwrap();
+        store.add_playlists(&[named("One", "http://one")]).unwrap();
         assert_eq!(store.playlists().unwrap()[0].guides, ["http://g"]);
         assert_eq!(store.lineup().unwrap().channels[0].guide_id.as_deref(), Some("a.uk"));
         drop(store);
@@ -463,7 +594,7 @@ mod tests {
         let file = folder.join("test.db");
         {
             let mut store = Store::open(&file).unwrap();
-            store.set_playlists(&[named("One", "http://one")]).unwrap();
+            store.add_playlists(&[named("One", "http://one")]).unwrap();
             store.refreshed(1, &fetched(&["a"]), 1).unwrap();
             assert_eq!(store.setting("last").unwrap(), None);
             store.set("last", "x").unwrap();

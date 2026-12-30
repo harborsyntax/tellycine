@@ -92,7 +92,18 @@ impl Zap {
                 }
             }
         }
+        self.previous.take_if(|mark| !self.channels.has_playlist(mark.playlist));
         self.set_list(self.channels.read(&list));
+    }
+
+    /// Whether the current channel's playlist has been removed.
+    pub fn is_orphan(&self) -> bool {
+        self.current.as_ref().is_some_and(|c| !self.channels.has_playlist(c.playlist))
+    }
+
+    /// Lets go of the current channel, so that `begin` can start again.
+    pub fn forget(&mut self) {
+        (self.current, self.open, self.due, self.banner, self.at) = (None, None, None, None, 0);
     }
 
     pub fn list(&self) -> List {

@@ -51,6 +51,7 @@ fn interlaced_hd() {
     let found = look("h264-1080i-mp2");
     assert_eq!(found.codecs, [Codec::H264, Codec::MpegAudio]);
     assert_eq!((found.picture.width, found.picture.height), (1920, 1080));
+    assert_eq!(found.sound, Some(Sound { channels: 2, rate: 48_000 }));
     assert!(found.picture.interlaced);
     assert_eq!(found.picture.rate, Some((50, 2)));
     assert_eq!(found.picture.colour, Some(Colour { primaries: 1, transfer: 1, matrix: 1, full_range: false }));

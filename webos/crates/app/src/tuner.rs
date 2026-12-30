@@ -1,14 +1,14 @@
 //! Keeps a channel playing: opens it, opens it again if it fails, and knows how it's going.
 
 use crate::log;
-use crate::{decoder, lg};
+use crate::{decoder, languages, lg};
 use platform::window::{VideoWindow, Window};
-use player::{Closing, Format, HLS, News, Session};
+use player::{Closing, Format, HLS, News, Session, Stats, sound};
 use playlists::address::is_hls;
 use playlists::private::hide;
 use std::time::{Duration, Instant};
 use stream::http::Source;
-use stream::ts::Codec;
+use stream::ts::{Codec, Track};
 
 /// The waits before opening a channel that failed again. The last is repeated.
 const WAITS: [u64; 6] = [500, 1000, 2000, 4000, 8000, 15_000];
@@ -48,6 +48,11 @@ pub struct Tuner {
     /// The part of the window the picture goes in.
     area: Area,
     source: Source,
+    /// The sound track that's been chosen for it, by its key, and the ones there are.
+    chosen: Option<String>,
+    sounds: Vec<Track>,
+    sound_names: Vec<String>,
+    sound: Option<usize>,
     session: Option<Session>,
     closing: Option<Closing>,
     state: State,
@@ -64,6 +69,8 @@ pub struct Tuner {
     format: Option<Format>,
     /// How long after asking the decoder was first given anything, in milliseconds.
     fed: u128,
+    /// How long after asking there was a picture.
+    pub picture: Option<Duration>,
     said: usize,
     /// How the last opening went, for the tour.
     pub summary: String,
@@ -116,6 +123,10 @@ impl Tuner {
             video,
             area: WHOLE,
             source: Source::default(),
+            chosen: None,
+            sounds: Vec::new(),
+            sound_names: Vec::new(),
+            sound: None,
             session: None,
             closing: None,
             state: State::Off,
@@ -128,6 +139,7 @@ impl Tuner {
             dropped: false,
             format: None,
             fed: 0,
+            picture: None,
             said: 0,
             summary: String::new(),
         };
@@ -152,9 +164,10 @@ impl Tuner {
         }
     }
 
-    /// Changes to a channel.
-    pub fn open(&mut self, source: &Source) {
-        self.source = source.clone();
+    /// Changes to a channel, with the sound track that's been chosen for it.
+    pub fn open(&mut self, source: &Source, chosen: Option<String>) {
+        (self.source, self.chosen) = (source.clone(), chosen);
+        (self.sounds, self.sound_names, self.sound) = (Vec::new(), Vec::new(), None);
         self.asked = Instant::now();
         self.state = State::Opening;
         self.tries = 0;
@@ -163,17 +176,29 @@ impl Tuner {
         self.start();
     }
 
+    /// The channel's address may have changed. If it isn't working, that's tried straight away.
+    pub fn renew(&mut self, source: &Source) {
+        if self.source == *source || self.state == State::Off {
+            return;
+        }
+        (self.source, self.hls) = (source.clone(), is_hls(&source.address));
+        if matches!(self.state, State::Failed(_)) {
+            self.retry = Some(Instant::now());
+        }
+    }
+
     fn start(&mut self) {
         self.close();
         (self.retry, self.playing_since, self.format) = (None, None, None);
-        (self.dropped, self.said, self.fed) = (false, 0, 0);
+        (self.dropped, self.said, self.fed, self.picture) = (false, 0, 0, None);
         self.opened = Instant::now();
         let window = self.video.as_ref().map(VideoWindow::id).unwrap_or_default();
         let (app, source, after) = (self.app.clone(), self.source.clone(), self.closing.take());
+        let chosen = self.chosen.clone();
         self.session = Some(if self.hls {
             Session::start(move |closer, tell| lg::play(&source.address, &app, &window, after, closer, tell))
         } else {
-            Session::open(source, move || decoder::open(app, window), after)
+            Session::open(source, chosen, move || decoder::open(app, window), after)
         });
     }
 
@@ -221,6 +246,12 @@ impl Tuner {
                         log!("  {after} ms {step}");
                     }
                 }
+                News::Sounds(tracks, playing) => {
+                    let names: Vec<String> = tracks.iter().map(sound::key).collect();
+                    log!("  {after} ms sound: {} of {}", playing.map_or(0, |i| i + 1), names.join(", "));
+                    self.sound_names = languages::names(&tracks);
+                    (self.sounds, self.sound) = (tracks, playing);
+                }
                 News::Format(format) => {
                     log!("  {after} ms format: {format:?}");
                     self.format = Some(format);
@@ -234,6 +265,7 @@ impl Tuner {
                 News::Shown => {
                     log!("  {after} ms first picture shown");
                     let decoding = after.saturating_sub(self.fed);
+                    self.picture = Some(Duration::from_millis(after as u64));
                     self.summary = format!("picture after {after} ms ({decoding} decoding)");
                     self.playing_since = Some(now);
                     self.state = State::Playing;
@@ -308,6 +340,31 @@ impl Tuner {
             State::Stalled => Some("Waiting for the stream…".into()),
             State::Failed(why) => Some(format!("{}. Trying again…", explain(why))),
         }
+    }
+
+    /// The names of the sound tracks there are, and which is playing.
+    pub fn sounds(&self) -> (&[String], Option<usize>) {
+        (&self.sound_names, self.sound)
+    }
+
+    /// Plays another of the channel's sound tracks. It's opened again for that, as the TV's decoder is
+    /// set up for one. Gives what to remember it by.
+    pub fn choose_sound(&mut self, which: usize) -> Option<String> {
+        let key = sound::key(self.sounds.get(which)?);
+        if self.sound != Some(which) {
+            let source = self.source.clone();
+            self.open(&source, Some(key.clone()));
+        }
+        Some(key)
+    }
+
+    pub fn format(&self) -> Option<&Format> {
+        self.format.as_ref()
+    }
+
+    /// How it's going in figures, which LG's own player doesn't give.
+    pub fn stats(&self) -> Option<Stats> {
+        self.session.as_ref().filter(|_| !self.hls).map(Session::stats)
     }
 
     /// A few words on the picture and sound.

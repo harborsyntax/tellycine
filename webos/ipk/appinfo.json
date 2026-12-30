@@ -12,5 +12,6 @@
   "iconColor": "#120D0A",
   "splashBackground": "splash.png",
   "resolution": "1920x1080",
+  "supportGIP": true,
   "nativeLifeCycleInterfaceVersion": 2
 }

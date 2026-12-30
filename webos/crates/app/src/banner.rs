@@ -1,6 +1,8 @@
 //! What's drawn over the picture: the channel banner, numbers as they're typed, and messages.
 
 use crate::look::{ACCENT, BACK, BLUE, CHIP, CLEAR, FAINT, LEFT, ON_NOW, RIGHT, SOLID, TEXT};
+use crate::nerds;
+use crate::settings_view::SettingsShown;
 use crate::views::Shown;
 use ui::{Canvas, Style};
 
@@ -46,6 +48,9 @@ pub struct Screen {
     pub message: Option<String>,
     /// For when there's nothing to watch.
     pub notice: Option<(String, String)>,
+    /// Over all of those.
+    pub settings: Option<SettingsShown>,
+    pub nerds: Vec<(&'static str, String)>,
 }
 
 impl Screen {
@@ -64,6 +69,10 @@ impl Screen {
             banner.draw(canvas);
             canvas.opacity = 1.0;
         }
+        nerds::draw(&self.nerds, canvas);
+        if let Some(settings) = &self.settings {
+            settings.draw(canvas);
+        }
         if let Some((typed, name)) = &self.typed {
             let name = name.as_deref().map(|name| canvas.shorten(LINE, name, 640.0)).unwrap_or_default();
             let (digits, space) = (canvas.width(NAME, typed), if name.is_empty() { 0.0 } else { 28.0 });
@@ -75,7 +84,8 @@ impl Screen {
         if let Some(message) = &self.message {
             let width = canvas.width(LINE, message) + 80.0;
             // Out of the way of what's at the top of the list and guide.
-            let (y, colour) = if self.browse.is_open() { (948.0, ON_NOW) } else { (64.0, BACK) };
+            let open = self.browse.is_open() || self.settings.is_some();
+            let (y, colour) = if open { (948.0, ON_NOW) } else { (64.0, BACK) };
             canvas.round([(1920.0 - width) / 2.0, y, width, 84.0], 20.0, colour);
             canvas.text((1920.0 - width) / 2.0 + 40.0, y + 54.0, LINE, TEXT, message);
         }

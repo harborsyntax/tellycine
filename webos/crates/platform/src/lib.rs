@@ -7,5 +7,6 @@ pub mod keys;
 pub mod luna;
 mod sdl;
 pub mod starfish;
+pub mod startup;
 pub mod tv_player;
 pub mod window;

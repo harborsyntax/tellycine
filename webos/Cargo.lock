@@ -175,6 +175,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "nanomp3-core"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63fa2238e662d3d3c1a71168b3278f23422cf9bf76f6943ee6b1c2581d74eb5c"
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -188,6 +194,10 @@ checksum = "9940e65afd456f5d960fb31337ddc19f3ab0d29683527145bde9b68d6a1cf17f"
 dependencies = [
  "ttf-parser",
 ]
+
+[[package]]
+name = "phone"
+version = "0.0.1"
 
 [[package]]
 name = "pkg-config"
@@ -207,6 +217,7 @@ dependencies = [
 name = "player"
 version = "0.0.1"
 dependencies = [
+ "nanomp3-core",
  "stream",
 ]
 
@@ -227,6 +238,12 @@ checksum = "00f528c9ee4b908f08eb962dc889d0131b4f10de6eecd9e83c18fbaee1bef229"
 dependencies = [
  "unicode-ident",
 ]
+
+[[package]]
+name = "qrcodegen"
+version = "1.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4339fc7a1021c9c1621d87f5e3505f2805c8c105420ba2f2a4df86814590c142"
 
 [[package]]
 name = "quick-xml"
@@ -417,9 +434,11 @@ dependencies = [
 name = "tellycine"
 version = "0.0.1"
 dependencies = [
+ "phone",
  "platform",
  "player",
  "playlists",
+ "qrcodegen",
  "serde_json",
  "store",
  "stream",

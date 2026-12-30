@@ -5,7 +5,7 @@
 //! swapping it in is a matter of noting its name. The old file is then deleted.
 
 use crate::pace::{Pacer, Playing, Throttle};
-use crate::refresh::{PATIENCE, unzipped};
+use crate::refresh::{PATIENCE, SAVED, unzipped};
 use crate::{Playlist, Result, Store};
 use playlists::matcher::Matcher;
 pub use playlists::xmltv::Programme;
@@ -21,8 +21,9 @@ use stream::http::{self, Closer, Source, Version};
 /// Goes up when importing changes, so that guides are imported again.
 const IMPORT: u32 = 1;
 const HOUR: i64 = 60 * 60;
-/// How far ahead programmes are kept, and how long after they've ended.
-const DAYS: i64 = 3;
+/// How many days ahead programmes are kept, unless it's been changed.
+pub const DAYS: i64 = 3;
+/// How long they're kept after they've ended.
 const PAST: i64 = 6 * HOUR;
 /// How old a guide gets before it's looked at again.
 const OLD: i64 = 12 * HOUR;
@@ -40,6 +41,10 @@ pub struct Around<'a> {
     pub playing: &'a Playing,
     /// In seconds since 1970.
     pub now: i64,
+    /// How many days ahead to keep.
+    pub days: i64,
+    /// Look at it even if it isn't time to.
+    pub anyway: bool,
     /// Called when there are new programmes to read.
     pub changed: &'a dyn Fn(),
 }
@@ -112,10 +117,17 @@ impl Hash {
     }
 }
 
-/// What a guide depends on besides the guide itself. It's imported again when this changes.
-fn inputs(guides: &[String], wanted: &[String]) -> String {
+/// Something short that changes with what it's of.
+pub fn fingerprint(bytes: &[u8]) -> String {
     let mut hash = Hash::new();
-    hash.add(format!("{IMPORT} {DAYS}\n").as_bytes());
+    hash.add(bytes);
+    hash.text()
+}
+
+/// What a guide depends on besides the guide itself. It's imported again when this changes.
+fn inputs(guides: &[String], wanted: &[String], days: i64) -> String {
+    let mut hash = Hash::new();
+    hash.add(format!("{IMPORT} {days}\n").as_bytes());
     for part in guides.iter().chain(wanted) {
         hash.add(part.as_bytes());
         hash.add(b"\n");
@@ -132,10 +144,10 @@ pub fn refresh(store: &mut Store, playlist: &Playlist, around: &Around) -> std::
         return Ok(Outcome::NotDue);
     }
     let known = store.known_guide(playlist.id).map_err(saving)?;
-    let inputs = inputs(&playlist.guides, &wanted);
+    let inputs = inputs(&playlist.guides, &wanted, around.days);
     let same = known.inputs.as_ref() == Some(&inputs)
         && known.file.as_ref().is_some_and(|file| around.folder.join(file).exists());
-    if same && known.checked.is_some_and(|then| (0..OLD).contains(&(around.now - then))) {
+    if same && !around.anyway && known.checked.is_some_and(|then| (0..OLD).contains(&(around.now - then))) {
         return Ok(Outcome::NotDue);
     }
 
@@ -268,7 +280,7 @@ fn import(
         matcher: Matcher::new(wanted),
         pacer: Pacer::new(around.playing),
         from: around.now - PAST,
-        to: around.now + DAYS * 24 * HOUR,
+        to: around.now + around.days * 24 * HOUR,
         trimmed: false,
         read: 0,
         kept: 0,
@@ -404,12 +416,14 @@ fn cut(text: &str, most: usize) -> &str {
 
 /// Deletes what refreshes that were cut short have left behind.
 pub fn tidy(store: &Store, folder: &Path) -> Result<()> {
-    let mut query = store.0.prepare("SELECT file FROM guides")?;
+    let mut query = store.0.prepare("SELECT file FROM guides UNION SELECT address FROM playlists")?;
     let used = query.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>>>()?;
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
-        let ours = name.starts_with("guide-") && (name.ends_with(".db") || name.ends_with(".part"));
-        if ours && !used.contains(&name) {
+        let guide = name.starts_with("guide-") && (name.ends_with(".db") || name.ends_with(".part"));
+        let playlist = name.starts_with("playlist-") && name.ends_with(".m3u");
+        let address = format!("{SAVED}{}", entry.path().display());
+        if (guide || playlist) && !used.contains(&name) && !used.contains(&address) {
             let _ = fs::remove_file(entry.path());
         }
     }

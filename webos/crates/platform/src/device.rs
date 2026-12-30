@@ -2,6 +2,7 @@
 
 use std::ffi::CStr;
 use std::fs;
+use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 use std::time::Duration;
 
 fn text(bytes: &[libc::c_char]) -> String {
@@ -43,6 +44,17 @@ pub fn worked() -> Duration {
     // SAFETY: it fills in what it's given.
     unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut time) };
     Duration::new(time.tv_sec as u64, time.tv_nsec as u32)
+}
+
+/// This TV's address on the network it's on, if it's on one.
+pub fn address() -> Option<Ipv4Addr> {
+    // Nothing's sent: this only has the system work out which way it would go.
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        IpAddr::V4(ip) if !ip.is_unspecified() => Some(ip),
+        _ => None,
+    }
 }
 
 /// The time in seconds since 1970.
