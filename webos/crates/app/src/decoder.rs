@@ -3,46 +3,17 @@
 // On a PC only the tests use most of this.
 #![cfg_attr(not(target_arch = "arm"), allow(dead_code))]
 
+use crate::voice::Voice;
 use platform::starfish::{self, Starfish};
-use player::{Decoder, Event, Fed, Format, Kind, Turns};
+use player::{Decoder, Event, Fed, Format, Kind};
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
-use std::sync::{Arc, LazyLock, Mutex};
 use stream::ts::Codec;
 
 /// How loud a channel is on its own.
 pub const LOUDEST: u8 = 100;
-
-/// Ways that two channels' sounds might play together. The TV has one main output for sound, and whichever
-/// channel started last took it, which froze the other. Temporary, until one's known to work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Way {
-    /// The second says it's in a floating window, which in LG's library has no claim on the main output.
-    SubFloats,
-    BothFloat,
-    /// The second asks for its sound not to be made the active one.
-    SubInactive,
-    /// The second has no sound, which has worked.
-    SubSilent,
-    /// The second floats, and the TV's own decoders do the sound rather than its processor.
-    OwnDecoders,
-}
-
-impl Way {
-    pub const ALL: [Way; 5] = [Way::SubFloats, Way::BothFloat, Way::SubInactive, Way::SubSilent, Way::OwnDecoders];
-
-    pub fn now() -> Way {
-        *WAY.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Has channels that are opened from now on go this way.
-    pub fn start(self) {
-        *WAY.lock().unwrap_or_else(|e| e.into_inner()) = self;
-    }
-}
-
-static WAY: Mutex<Way> = Mutex::new(Way::SubFloats);
 
 /// Which of the TV's two video outputs a channel's picture goes to.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,20 +35,7 @@ impl Output {
             Output::Sub => Some("sub_video"),
         }
     }
-
-    /// What LG calls the kind of window it's in, if it isn't the usual.
-    pub fn window(self) -> Option<&'static str> {
-        let floats = match Way::now() {
-            Way::SubFloats | Way::OwnDecoders => self == Output::Sub,
-            Way::BothFloat => self != Output::Alone,
-            Way::SubInactive | Way::SubSilent => false,
-        };
-        floats.then_some("floating")
-    }
 }
-
-/// The TV's decoders, which every channel shares, start one at a time.
-pub static TURNS: LazyLock<Turns> = LazyLock::new(Turns::default);
 
 /// How a channel shares the TV with another.
 #[derive(Clone)]
@@ -85,6 +43,14 @@ pub struct Share {
     /// How loud it is, up to `LOUDEST`. It can change while the channel plays.
     pub volume: Arc<AtomicU8>,
     pub output: Output,
+}
+
+impl Share {
+    /// Starts the channel's sound if the app has to play it itself, as LG's player can't when there are two.
+    fn voice(&self, format: &Format, events: &Sender<Event>) -> Option<Voice> {
+        let (codec, sound) = format.audio.filter(|_| self.output != Output::Alone)?;
+        Some(Voice::start(codec, sound.rate, self.volume.clone(), events.clone()))
+    }
 }
 
 impl Default for Share {
@@ -96,13 +62,21 @@ impl Default for Share {
 /// The TV's decoder, to show its picture in a video window.
 #[cfg(target_arch = "arm")]
 pub fn open(app: String, window: String, share: Share) -> Result<Box<dyn Decoder>, String> {
-    Ok(Box::new(TvDecoder { starfish: Starfish::new()?, app, window, share, volume: LOUDEST, events: None }))
+    Ok(Box::new(TvDecoder {
+        starfish: Starfish::new()?,
+        app,
+        window,
+        share,
+        volume: LOUDEST,
+        events: None,
+        voice: None,
+    }))
 }
 
 /// Something that keeps time as the TV's would, so the rest can be tried on a PC.
 #[cfg(not(target_arch = "arm"))]
-pub fn open(_app: String, _window: String, _share: Share) -> Result<Box<dyn Decoder>, String> {
-    Ok(Box::new(pretend::Pretend::default()))
+pub fn open(_app: String, _window: String, share: Share) -> Result<Box<dyn Decoder>, String> {
+    Ok(Box::new(pretend::Pretend::new(share)))
 }
 
 struct TvDecoder {
@@ -113,6 +87,8 @@ struct TvDecoder {
     /// How loud it's been told to be.
     volume: u8,
     events: Option<Sender<Event>>,
+    /// Its sound, if that isn't up to the player.
+    voice: Option<Voice>,
 }
 
 fn sound(codec: Codec, channels: u8, rate: u32) -> (&'static str, Option<(&'static str, Value)>) {
@@ -140,7 +116,7 @@ const BY_POLICY: &str = "released by policy";
 ///
 /// On webOS 5.6.2 the picture starts 0.45 to 0.5 seconds after the first data. Only the kind of
 /// transmission "WEBRTC" is quicker, but it plays as fast as it's fed. PLAN.md lists what else was tried.
-fn payload(format: &Format, app: &str, window: &str, share: &Share, any_size: bool) -> Option<Value> {
+fn payload(format: &Format, app: &str, window: &str, share: &Share) -> Option<Value> {
     let video = match format.video {
         Codec::H264 => "H264",
         Codec::Hevc => "H265",
@@ -163,7 +139,10 @@ fn payload(format: &Format, app: &str, window: &str, share: &Share, any_size: bo
         contents["esInfo"]["videoFpsValue"] = frames.into();
         contents["esInfo"]["videoFpsScale"] = seconds.into();
     }
-    if let Some((codec, about)) = format.audio {
+    // The app plays the sound itself when there are two, and the player's not even told that there is any:
+    // it would take the TV's main output for sound from the other.
+    let audio = format.audio.filter(|_| share.output == Output::Alone);
+    if let Some((codec, about)) = audio {
         let (name, details) = sound(codec, about.channels, about.rate);
         contents["codec"]["audio"] = name.into();
         if let Some((key, value)) = details {
@@ -172,9 +151,9 @@ fn payload(format: &Format, app: &str, window: &str, share: &Share, any_size: bo
     }
     // The TV sets this much of its decoders aside. One on its own might turn into any size, but two only
     // fit if they ask for no more than they need.
-    let (width, height, frames) = match any_size {
-        true => (3840, 2160, 60),
-        false => (
+    let (width, height, frames) = match share.output {
+        Output::Alone => (3840, 2160, 60),
+        _ => (
             picture.width,
             picture.height,
             picture.rate.map_or(60, |(frames, seconds)| frames.div_ceil(seconds.max(1))),
@@ -185,7 +164,7 @@ fn payload(format: &Format, app: &str, window: &str, share: &Share, any_size: bo
         "option": {
             "appId": app,
             "windowId": window,
-            "needAudio": format.audio.is_some(),
+            "needAudio": audio.is_some(),
             "queryPosition": false,
             "transmission": { "contentsType": "LIVE" },
             "adaptiveStreaming": { "maxWidth": width, "maxHeight": height, "maxFrameRate": frames },
@@ -209,16 +188,6 @@ fn payload(format: &Format, app: &str, window: &str, share: &Share, any_size: bo
     if let Some(output) = share.output.name() {
         let option = &mut all["args"][0]["option"];
         option["avSink"] = json!({ "videoSink": { "type": output } });
-        if let Some(kind) = share.output.window() {
-            option["windowType"] = kind.into();
-        }
-        // The TV can mix a few sounds that are decoded this way, and otherwise plays Dolby as it is.
-        option["useSoftwareAudioDecoder"] = (Way::now() != Way::OwnDecoders).into();
-        match Way::now() {
-            Way::SubInactive if share.output == Output::Sub => option["audioActivate"] = false.into(),
-            Way::SubSilent if share.output == Output::Sub => option["needAudio"] = false.into(),
-            _ => {}
-        }
     }
     Some(all)
 }
@@ -252,13 +221,17 @@ fn hdr(format: &Format) -> Option<Value> {
     }))
 }
 
-impl TvDecoder {
-    /// Asks the TV for a decoder, with room for its picture to become any size or not.
-    fn ask(&mut self, format: &Format, events: &Sender<Event>, any_size: bool) -> Result<(), String> {
-        let payload = payload(format, &self.app, &self.window, &self.share, any_size).ok_or(CANT)?;
+impl Decoder for TvDecoder {
+    fn load(&mut self, format: &Format, events: Sender<Event>) -> Result<(), String> {
+        let payload = payload(format, &self.app, &self.window, &self.share).ok_or(CANT)?;
         self.events = Some(events.clone());
-        let (events, shared) = (events.clone(), self.share.output != Output::Alone);
+        let shared = self.share.output != Output::Alone;
+        self.voice = self.share.voice(format, &events);
+        let picture = self.voice.as_ref().map(Voice::picture);
         self.starfish.load(&payload.to_string(), move |event| {
+            if let (starfish::Event::At(time), Some(picture)) = (&event, &picture) {
+                picture.at(*time);
+            }
             let _ = events.send(match event {
                 starfish::Event::Loaded => Event::Loaded,
                 starfish::Event::Playing => Event::Playing,
@@ -276,28 +249,17 @@ impl TvDecoder {
         }
         Ok(())
     }
-}
-
-impl Decoder for TvDecoder {
-    fn load(&mut self, format: &Format, events: Sender<Event>) -> Result<(), String> {
-        let alone = self.share.output == Output::Alone;
-        let asked = self.ask(format, &events, alone);
-        if asked.is_ok() || !alone || format.picture.height > 1088 {
-            return asked;
-        }
-        // Something else has some of the TV's decoders, but there may be enough for just this.
-        let _ = events.send(Event::Said("refused, so it's asked for no more room than it needs".into()));
-        self.starfish = Starfish::new()?;
-        self.ask(format, &events, false)
-    }
 
     fn play(&mut self) {
         self.starfish.play();
     }
 
     fn feed(&mut self, kind: Kind, time: i64, data: &[u8]) -> Fed {
+        if let (Some(voice), Kind::Audio) = (&self.voice, kind) {
+            return voice.feed(time, data);
+        }
         let volume = self.share.volume.load(Ordering::Relaxed);
-        if volume != self.volume {
+        if self.voice.is_none() && volume != self.volume {
             self.volume = volume;
             let went = if self.starfish.set_volume(volume) { "is" } else { "wouldn't go to" };
             if let Some(events) = &self.events {
@@ -313,19 +275,22 @@ impl Decoder for TvDecoder {
     }
 
     fn unload(&mut self) {
+        self.voice = None;
         self.starfish.unload();
     }
 }
 
 #[cfg(not(target_arch = "arm"))]
 mod pretend {
-    use super::{Decoder, Event, Fed, Format, Kind, Sender};
+    use super::{Decoder, Event, Fed, Format, Kind, Sender, Share, Voice};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
     use std::time::{Duration, Instant};
 
     #[derive(Default)]
     pub struct Pretend {
+        share: Share,
+        voice: Option<Voice>,
         events: Option<Sender<Event>>,
         /// The time it's showing, and the last it was given.
         at: Arc<AtomicI64>,
@@ -333,8 +298,15 @@ mod pretend {
         done: Arc<AtomicBool>,
     }
 
+    impl Pretend {
+        pub fn new(share: Share) -> Pretend {
+            Pretend { share, ..Pretend::default() }
+        }
+    }
+
     impl Decoder for Pretend {
-        fn load(&mut self, _: &Format, events: Sender<Event>) -> Result<(), String> {
+        fn load(&mut self, format: &Format, events: Sender<Event>) -> Result<(), String> {
+            self.voice = self.share.voice(format, &events);
             events.send(Event::Loaded).map_err(|e| e.to_string())?;
             self.events = Some(events);
             Ok(())
@@ -343,6 +315,7 @@ mod pretend {
         fn play(&mut self) {
             let Some(events) = self.events.clone() else { return };
             let (at, fed, done) = (self.at.clone(), self.fed.clone(), self.done.clone());
+            let picture = self.voice.as_ref().map(Voice::picture);
             std::thread::spawn(move || {
                 let mut last = Instant::now();
                 while !done.load(Ordering::Relaxed) {
@@ -351,13 +324,17 @@ mod pretend {
                     let (now, end) = (at.load(Ordering::Relaxed), fed.load(Ordering::Relaxed));
                     if end > now {
                         at.store((now + passed).min(end), Ordering::Relaxed);
+                        picture.iter().for_each(|picture| picture.at(at.load(Ordering::Relaxed)));
                         let _ = events.send(Event::At(at.load(Ordering::Relaxed)));
                     }
                 }
             });
         }
 
-        fn feed(&mut self, _: Kind, time: i64, _: &[u8]) -> Fed {
+        fn feed(&mut self, kind: Kind, time: i64, data: &[u8]) -> Fed {
+            if let (Some(voice), Kind::Audio) = (&self.voice, kind) {
+                return voice.feed(time, data);
+            }
             if time > self.at.load(Ordering::Relaxed) + 1_000_000_000 {
                 return Fed::Full;
             }
@@ -366,6 +343,7 @@ mod pretend {
         }
 
         fn unload(&mut self) {
+            self.voice = None;
             self.done.store(true, Ordering::Relaxed);
         }
     }
@@ -385,7 +363,7 @@ mod tests {
             mastering: None,
             audio: Some((Codec::Eac3, Sound { channels: 6, rate: 48_000 })),
         };
-        let said = payload(&format, "app", "_Window_Id_1", &Share::default(), true).unwrap();
+        let said = payload(&format, "app", "_Window_Id_1", &Share::default()).unwrap();
         let option = &said["args"][0]["option"];
         let contents = &option["externalStreamingInfo"]["contents"];
         assert_eq!(option["windowId"], "_Window_Id_1");
@@ -394,30 +372,34 @@ mod tests {
         assert_eq!(contents["esInfo"]["videoFpsValue"], 50);
 
         format.audio = Some((Codec::MpegAudio, Sound { channels: 2, rate: 48_000 }));
-        let said = payload(&format, "app", "w", &Share::default(), true).unwrap();
+        let said = payload(&format, "app", "w", &Share::default()).unwrap();
         let contents = &said["args"][0]["option"]["externalStreamingInfo"]["contents"];
         assert_eq!(contents["codec"]["audio"], "AC3");
 
         format.audio = None;
         format.picture = Picture { width: 1280, height: 720, rate: Some((30_000, 1001)), ..Picture::default() };
-        let said = payload(&format, "app", "w", &Share::default(), true).unwrap();
+        let said = payload(&format, "app", "w", &Share::default()).unwrap();
         assert_eq!(said["args"][0]["option"]["needAudio"], false);
         assert_eq!(hdr(&format), None);
 
         // Sharing the TV, it asks for no more than it needs.
-        let option = |share: &Share| {
-            payload(&format, "app", "w", share, share.output == Output::Alone).unwrap()["args"][0]["option"].clone()
-        };
+        let option =
+            |format: &Format, share: &Share| payload(format, "app", "w", share).unwrap()["args"][0]["option"].clone();
         let most = json!({ "maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60 });
-        assert_eq!(option(&Share::default())["adaptiveStreaming"], most);
-        assert_eq!(option(&Share::default())["avSink"], Value::Null);
-        let sub = option(&Share { output: Output::Sub, ..Share::default() });
+        assert_eq!(option(&format, &Share::default())["adaptiveStreaming"], most);
+        assert_eq!(option(&format, &Share::default())["avSink"], Value::Null);
+        let sub = option(&format, &Share { output: Output::Sub, ..Share::default() });
         assert_eq!(sub["adaptiveStreaming"], json!({ "maxWidth": 1280, "maxHeight": 720, "maxFrameRate": 30 }));
         assert_eq!(sub["avSink"]["videoSink"]["type"], "sub_video");
-        assert_eq!(sub["windowType"], "floating");
-        assert_eq!(option(&Share { output: Output::Main, ..Share::default() })["windowType"], Value::Null);
+
+        // And it plays the sound itself.
+        format.audio = Some((Codec::Aac, Sound { channels: 2, rate: 48_000 }));
+        assert_eq!(option(&format, &Share::default())["needAudio"], true);
+        let main = option(&format, &Share { output: Output::Main, ..Share::default() });
+        assert_eq!(main["needAudio"], false);
+        assert_eq!(main["externalStreamingInfo"]["contents"]["codec"], json!({ "video": "H265" }));
 
         format.video = Codec::Mpeg2;
-        assert!(payload(&format, "app", "w", &Share::default(), true).is_none());
+        assert!(payload(&format, "app", "w", &Share::default()).is_none());
     }
 }

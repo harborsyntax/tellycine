@@ -1,6 +1,6 @@
 //! Plays short real streams from a server on this computer into a stand-in for the TV's decoder.
 
-use player::{Closing, Decoder, Event, Fed, Format, Kind, News, Session, Turns, Wanted};
+use player::{Closing, Decoder, Event, Fed, Format, Kind, News, Session, Wanted};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc::Sender;
@@ -46,8 +46,6 @@ struct Pretend {
     did: Arc<Mutex<Vec<Did>>>,
     events: Option<Sender<Event>>,
     offers: usize,
-    /// Never shows a picture.
-    stuck: bool,
 }
 
 impl Decoder for Pretend {
@@ -62,9 +60,7 @@ impl Decoder for Pretend {
         self.did.lock().unwrap().push(Did::Play);
         let events = self.events.as_ref().unwrap();
         events.send(Event::Playing).unwrap();
-        if !self.stuck {
-            events.send(Event::At(0)).unwrap();
-        }
+        events.send(Event::At(0)).unwrap();
     }
 
     fn feed(&mut self, kind: Kind, time: i64, _: &[u8]) -> Fed {
@@ -83,19 +79,13 @@ impl Decoder for Pretend {
 }
 
 fn open(address: String, did: &Arc<Mutex<Vec<Did>>>, after: Vec<Closing>) -> Session {
-    open_in_turn(address, did, after, false, &Turns::default())
-}
-
-fn open_in_turn(
-    address: String,
-    did: &Arc<Mutex<Vec<Did>>>,
-    after: Vec<Closing>,
-    stuck: bool,
-    turns: &Turns,
-) -> Session {
     let did = did.clone();
-    let decoder = move || Ok(Box::new(Pretend { did, events: None, offers: 0, stuck }) as Box<dyn Decoder>);
-    Session::open(Source::new(address), Wanted::Usual, decoder, after, turns.clone())
+    Session::open(
+        Source::new(address),
+        Wanted::Usual,
+        move || Ok(Box::new(Pretend { did, events: None, offers: 0 })),
+        after,
+    )
 }
 
 fn wait(what: &str, mut done: impl FnMut() -> bool) {
@@ -340,13 +330,7 @@ fn sound_that_stops_a_channel_starting_is_told() {
     let sound: Vec<&[u8]> = mpeg.chunks(188).filter(is_sound).collect();
     let data = pictures.chunks(188).filter(|p| !is_sound(p)).enumerate();
     let data = data.flat_map(|(i, p)| [p, sound[i % sound.len()]].concat()).collect();
-    let session = Session::open(
-        Source::new(serve_data(data)),
-        Wanted::Usual,
-        || Ok(Box::new(Silent)),
-        Vec::new(),
-        Turns::default(),
-    );
+    let session = Session::open(Source::new(serve_data(data)), Wanted::Usual, || Ok(Box::new(Silent)), Vec::new());
     let (mut kind, mut stuck) = (None, false);
     wait("it to be told", || {
         while let Some(told) = session.next() {
@@ -366,10 +350,8 @@ fn sound_that_stops_a_channel_starting_is_told() {
 fn a_channel_can_be_played_without_its_sound() {
     let did = Arc::new(Mutex::new(Vec::new()));
     let pretend = did.clone();
-    let decoder =
-        move || Ok(Box::new(Pretend { did: pretend, events: None, offers: 0, stuck: false }) as Box<dyn Decoder>);
-    let session =
-        Session::open(Source::new(serve("h264-720p-aac")), Wanted::Nothing, decoder, Vec::new(), Turns::default());
+    let decoder = move || Ok(Box::new(Pretend { did: pretend, events: None, offers: 0 }) as Box<dyn Decoder>);
+    let session = Session::open(Source::new(serve("h264-720p-aac")), Wanted::Nothing, decoder, Vec::new());
     wait("the pictures", || times(&did.lock().unwrap(), Kind::Video).len() == 19);
     session.close().wait();
     let did = did.lock().unwrap();
@@ -392,8 +374,7 @@ fn a_provider_that_sends_a_long_backlog_doesnt_fill_the_memory() {
             *count.lock().unwrap() += data.len();
         }
     });
-    let session =
-        Session::open(Source::new(address), Wanted::Usual, || Ok(Box::new(Stuck)), Vec::new(), Turns::default());
+    let session = Session::open(Source::new(address), Wanted::Usual, || Ok(Box::new(Stuck)), Vec::new());
     let mut last = 0;
     wait("the server to be held back", || {
         std::thread::sleep(Duration::from_millis(300));
@@ -441,23 +422,4 @@ fn a_stream_that_drops_carries_on_where_it_was() {
     let dropped = news.iter().filter(|n| matches!(n, News::Dropped(_))).count();
     let resumed = news.iter().filter(|n| matches!(n, News::Resumed(_))).count();
     assert_eq!((dropped, resumed), (1, 1), "{news:?}");
-}
-
-#[test]
-fn a_decoder_starts_once_the_other_has_a_picture_or_has_gone() {
-    let turns = Turns::default();
-    let all: [_; 3] = std::array::from_fn(|_| Arc::new(Mutex::new(Vec::new())));
-    let loaded = |which: usize| all[which].lock().unwrap().iter().any(|did| matches!(did, Did::Load(_)));
-    let first = open_in_turn(serve("h264-720p-aac"), &all[0], Vec::new(), true, &turns);
-    wait("the first", || loaded(0));
-    let second = open_in_turn(serve("h264-720p-aac"), &all[1], Vec::new(), false, &turns);
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(!loaded(1));
-    first.close();
-    wait("the second", || loaded(1));
-    // That has its picture, so there's no waiting for it to close.
-    let third = open_in_turn(serve("h264-720p-aac"), &all[2], Vec::new(), false, &turns);
-    wait("the third", || loaded(2));
-    second.close();
-    third.close();
 }

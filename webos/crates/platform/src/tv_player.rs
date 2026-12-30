@@ -41,13 +41,10 @@ impl TvPlayer {
 
     /// Asks for an address, to be shown in a video window that's already open, on one of the TV's video
     /// outputs if it matters which. The answer to "load" carries the name to give `opened`.
-    pub fn load(&self, address: &str, window: &str, output: Option<&str>, kind: Option<&str>) -> Result<(), String> {
+    pub fn load(&self, address: &str, window: &str, output: Option<&str>) -> Result<(), String> {
         let mut option = json!({ "appId": self.app, "windowId": window });
         if let Some(output) = output {
             option["avSink"] = json!({ "videoSink": { "type": output } });
-        }
-        if let Some(kind) = kind {
-            option["windowType"] = kind.into();
         }
         let payload = json!({ "uri": address, "type": "media", "payload": { "option": option } });
         self.luna.call(&format!("{SERVICE}/load"), &payload.to_string(), self.answer("load"))

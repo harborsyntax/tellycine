@@ -254,7 +254,7 @@ impl Tuner {
         self.session = Some(if self.hls {
             Session::start(move |closer, tell| lg::play(&source.address, &app, &window, &share, &after, closer, tell))
         } else {
-            Session::open(source, wanted, move || decoder::open(app, window, share), after, decoder::TURNS.clone())
+            Session::open(source, wanted, move || decoder::open(app, window, share), after)
         });
     }
 
@@ -390,7 +390,7 @@ impl Tuner {
                 }
             }
         }
-        // The TV has frozen it. Closing it can lose the decoder for good, so that isn't done over and over.
+        // One of two that never starts would otherwise just stay black.
         let waited = now.saturating_duration_since(self.asked + Duration::from_millis(self.fed as u64));
         let shared = self.share.output != Output::Alone;
         if shared && self.state == State::Opening && self.fed > 0 && waited > STUCK {
