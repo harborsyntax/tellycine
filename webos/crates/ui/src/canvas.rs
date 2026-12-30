@@ -2,6 +2,7 @@
 
 use crate::atlas::{Atlas, Drawn, SIDE};
 use crate::fonts::{Fonts, Shape, Style, Weight};
+use crate::pictures::{self, Picture, Pictures};
 use crate::{Colour, LAYOUT};
 use platform::gl::{self, Gl};
 use std::collections::HashMap;
@@ -17,6 +18,11 @@ const FRAGMENT: &CStr = c"
 precision highp float;
 varying vec2 v_texel; varying vec4 v_colour; uniform sampler2D atlas;
 void main() { gl_FragColor = v_colour * texture2D(atlas, v_texel).a; }";
+/// For pictures, which have colours of their own.
+const PICTURE: &CStr = c"
+precision highp float;
+varying vec2 v_texel; varying vec4 v_colour; uniform sampler2D atlas;
+void main() { gl_FragColor = v_colour.a * texture2D(atlas, v_texel); }";
 const FLOATS: usize = 8;
 /// How many texts are remembered before starting again.
 const TEXTS: usize = 4000;
@@ -47,11 +53,24 @@ struct Texts {
     count: usize,
 }
 
+/// Which of the two textures something's drawn from: shapes, or pictures.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum From {
+    Shapes,
+    Pictures,
+}
+
 pub struct Canvas {
     fonts: Fonts,
     texts: Texts,
     atlas: Atlas<Key>,
+    pictures: Pictures,
     vertices: Vec<f32>,
+    /// Where in `vertices` those from each texture end, in the order they're drawn.
+    runs: Vec<(From, usize)>,
+    /// The program and texture for shapes, and for pictures.
+    shapes: (c_uint, c_uint),
+    colours: (c_uint, c_uint),
     size: (f32, f32),
     /// Applied to everything drawn from here on, for fading.
     pub opacity: f32,
@@ -131,45 +150,70 @@ fn letter(fonts: &Fonts, shape: Shape, size: f32) -> Option<Drawn> {
     Some(Drawn { width, height, left: area.min.x as i32, top: area.min.y as i32, pixels })
 }
 
+fn program(gl: &Gl, fragment: &CStr) -> Result<c_uint, String> {
+    let (vertex, fragment) = (shader(gl, gl::VERTEX_SHADER, VERTEX)?, shader(gl, gl::FRAGMENT_SHADER, fragment)?);
+    // SAFETY: the names are C strings.
+    unsafe {
+        let program = (gl.create_program)();
+        (gl.attach_shader)(program, vertex);
+        (gl.attach_shader)(program, fragment);
+        for (i, name) in [c"position", c"texel", c"colour"].iter().enumerate() {
+            (gl.bind_attrib_location)(program, i as c_uint, name.as_ptr());
+        }
+        (gl.link_program)(program);
+        let mut ok = 0;
+        (gl.get_program_iv)(program, gl::LINK_STATUS, &mut ok);
+        if ok == 0 { Err("the shaders didn't link".into()) } else { Ok(program) }
+    }
+}
+
+/// An empty square texture. What's in it is drawn at its own size.
+fn texture(gl: &Gl, side: usize, format: c_uint) -> c_uint {
+    let side = side as i32;
+    // SAFETY: a texture without pixels takes a null pointer.
+    unsafe {
+        let mut texture = 0;
+        (gl.gen_textures)(1, &mut texture);
+        (gl.bind_texture)(gl::TEXTURE_2D, texture);
+        (gl.tex_parameter_i)(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST);
+        (gl.tex_parameter_i)(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST);
+        let bytes = gl::UNSIGNED_BYTE;
+        (gl.tex_image_2d)(gl::TEXTURE_2D, 0, format as i32, side, side, 0, format, bytes, std::ptr::null());
+        texture
+    }
+}
+
 impl Canvas {
     /// Sets OpenGL up. The window it's for has to be open, and stay so.
     pub fn new(gl: &Gl, fonts: Fonts) -> Result<Canvas, String> {
-        let (vertex, fragment) = (shader(gl, gl::VERTEX_SHADER, VERTEX)?, shader(gl, gl::FRAGMENT_SHADER, FRAGMENT)?);
-        // SAFETY: names are C strings, and a texture without pixels takes a null pointer.
+        let shapes = (program(gl, FRAGMENT)?, texture(gl, SIDE, gl::ALPHA));
+        let colours = (program(gl, PICTURE)?, texture(gl, pictures::SIDE, gl::RGBA));
+        // SAFETY: these take no pointers.
         unsafe {
-            let program = (gl.create_program)();
-            (gl.attach_shader)(program, vertex);
-            (gl.attach_shader)(program, fragment);
-            for (i, name) in [c"position", c"texel", c"colour"].iter().enumerate() {
-                (gl.bind_attrib_location)(program, i as c_uint, name.as_ptr());
-            }
-            (gl.link_program)(program);
-            let mut ok = 0;
-            (gl.get_program_iv)(program, gl::LINK_STATUS, &mut ok);
-            if ok == 0 {
-                return Err("the shaders didn't link".into());
-            }
-            (gl.use_program)(program);
-            let mut texture = 0;
-            (gl.gen_textures)(1, &mut texture);
-            (gl.bind_texture)(gl::TEXTURE_2D, texture);
-            // Letters are drawn at the size they're shown.
-            (gl.tex_parameter_i)(gl::TEXTURE_2D, gl::TEXTURE_MIN_FILTER, gl::NEAREST);
-            (gl.tex_parameter_i)(gl::TEXTURE_2D, gl::TEXTURE_MAG_FILTER, gl::NEAREST);
             (gl.pixel_store_i)(gl::UNPACK_ALIGNMENT, 1);
-            let side = SIDE as i32;
-            let (alpha, bytes) = (gl::ALPHA, gl::UNSIGNED_BYTE);
-            (gl.tex_image_2d)(gl::TEXTURE_2D, 0, alpha as i32, side, side, 0, alpha, bytes, std::ptr::null());
             (gl.blend_func)(gl::ONE, gl::ONE_MINUS_SRC_ALPHA);
         }
-        let texts = Texts::default();
-        Ok(Canvas { fonts, texts, atlas: Atlas::new(), vertices: Vec::new(), size: LAYOUT, opacity: 1.0, clip: None })
+        Ok(Canvas {
+            fonts,
+            texts: Texts::default(),
+            atlas: Atlas::new(),
+            pictures: Pictures::new(),
+            vertices: Vec::new(),
+            runs: Vec::new(),
+            shapes,
+            colours,
+            size: LAYOUT,
+            opacity: 1.0,
+            clip: None,
+        })
     }
 
     /// Starts a frame for a window of this size.
     pub fn start(&mut self, (width, height): (i32, i32)) {
         self.size = (width as f32, height as f32);
         self.vertices.clear();
+        self.runs.clear();
+        self.pictures.start();
         self.opacity = 1.0;
         self.clip = None;
     }
@@ -186,6 +230,10 @@ impl Canvas {
 
     /// A box in screen pixels. The colours are for its top and bottom.
     fn quad(&mut self, area: [f32; 4], texels: [f32; 4], top: Colour, bottom: Colour) {
+        self.quad_from(From::Shapes, area, texels, top, bottom);
+    }
+
+    fn quad_from(&mut self, from: From, area: [f32; 4], texels: [f32; 4], top: Colour, bottom: Colour) {
         let ([x, y, w, h], texels) = match self.clip {
             None => (area, texels),
             Some(clip) => match cut(area, texels, clip) {
@@ -193,13 +241,19 @@ impl Canvas {
                 None => return,
             },
         };
-        let [u, v, uw, vh] = texels.map(|t| t / SIDE as f32);
+        let side = if from == From::Shapes { SIDE } else { pictures::SIDE };
+        let [u, v, uw, vh] = texels.map(|t| t / side as f32);
         for (cx, cy) in [(0.0, 0.0), (1.0, 0.0), (0.0, 1.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
             let (px, py) = ((x + w * cx) / self.size.0 * 2.0 - 1.0, 1.0 - (y + h * cy) / self.size.1 * 2.0);
             // Multiplied by the opacity, as the TV expects when it puts the window over the video.
             let [r, g, b, a] = if cy == 0.0 { top } else { bottom };
             let a = a * self.opacity;
             self.vertices.extend([px, py, u + uw * cx, v + vh * cy, r * a, g * a, b * a, a]);
+        }
+        let end = self.vertices.len();
+        match self.runs.last_mut() {
+            Some((last, until)) if *last == from => *until = end,
+            _ => self.runs.push((from, end)),
         }
     }
 
@@ -237,6 +291,16 @@ impl Canvas {
             let from = |place: usize, far: bool| place as f32 + if far { radius } else { 0.0 };
             self.quad(to, [from(place.x, right), from(place.y, bottom), radius, radius], colour, colour);
         }
+    }
+
+    /// A picture at its own size in the middle of an area.
+    pub fn picture(&mut self, area: [f32; 4], picture: &Picture) {
+        let Some(from) = self.pictures.place(picture) else { return };
+        let [x, y, w, h] = self.place(area);
+        let (width, height) = (picture.width as f32, picture.height as f32);
+        let to = [x + ((w - width) / 2.0).round(), y + ((h - height) / 2.0).round(), width, height];
+        let white = [1.0; 4];
+        self.quad_from(From::Pictures, to, [from[0] as f32, from[1] as f32, width, height], white, white);
     }
 
     /// A heart that fills a square of this size.
@@ -362,8 +426,23 @@ impl Canvas {
     pub fn finish(&mut self, gl: &Gl) -> bool {
         let stride = (FLOATS * size_of::<f32>()) as i32;
         // SAFETY: each change has as many pixels as its place says. The pointers are into
-        // `vertices`, which outlives the draw, and the count is its own.
+        // `vertices`, which outlives the draws, and `runs` are parts of it.
         unsafe {
+            (gl.bind_texture)(gl::TEXTURE_2D, self.colours.1);
+            for ([x, y], picture) in self.pictures.changes.drain(..) {
+                (gl.tex_sub_image_2d)(
+                    gl::TEXTURE_2D,
+                    0,
+                    x as i32,
+                    y as i32,
+                    picture.width as i32,
+                    picture.height as i32,
+                    gl::RGBA,
+                    gl::UNSIGNED_BYTE,
+                    picture.pixels.as_ptr().cast(),
+                );
+            }
+            (gl.bind_texture)(gl::TEXTURE_2D, self.shapes.1);
             for change in self.atlas.changes.drain(..) {
                 let p = change.place;
                 (gl.tex_sub_image_2d)(
@@ -387,7 +466,14 @@ impl Canvas {
                 let start = self.vertices.as_ptr().add(offset).cast::<c_void>();
                 (gl.vertex_attrib_pointer)(i as c_uint, count, gl::FLOAT, 0, stride, start);
             }
-            (gl.draw_arrays)(gl::TRIANGLES, 0, (self.vertices.len() / FLOATS) as i32);
+            let mut start = 0;
+            for (from, end) in self.runs.drain(..) {
+                let (program, texture) = if from == From::Shapes { self.shapes } else { self.colours };
+                (gl.use_program)(program);
+                (gl.bind_texture)(gl::TEXTURE_2D, texture);
+                (gl.draw_arrays)(gl::TRIANGLES, (start / FLOATS) as i32, ((end - start) / FLOATS) as i32);
+                start = end;
+            }
         }
         self.vertices.clear();
         let full = self.atlas.full;

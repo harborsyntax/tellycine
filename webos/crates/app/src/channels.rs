@@ -366,6 +366,7 @@ pub mod tests {
             number,
             category: Some(category),
             guide_id: Some(name.into()),
+            logo: None,
             source: stream::http::Source::new(format!("http://h/{name}")),
         }
     }

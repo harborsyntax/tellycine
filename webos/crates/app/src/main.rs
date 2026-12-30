@@ -10,6 +10,7 @@ mod languages;
 mod lg;
 mod library;
 mod log;
+mod logos;
 mod look;
 mod nerds;
 mod phone_page;
@@ -26,6 +27,7 @@ use browse::{Browse, Did, View, World};
 use channels::{Arranged, Channels, List, Mark, by_name};
 use guide::Guide;
 use library::{Library, Update};
+use logos::Logos;
 use nerds::Nerds;
 use phone_page::PhonePage;
 use platform::keys::Key;
@@ -54,6 +56,8 @@ const IN_FRONT: u32 = 262;
 /// How long to sleep between looks when nothing's happening, and while a channel's opening.
 const IDLE: Duration = Duration::from_millis(250);
 const BUSY: Duration = Duration::from_millis(10);
+/// The same while there are logos to come, which can take a while.
+const SOON: Duration = Duration::from_millis(60);
 /// Playlists aren't refreshed until the first picture's up, or this long after opening.
 const REFRESH: Duration = Duration::from_secs(8);
 /// How often to see whether a playlist or guide is due, and how soon after one couldn't be read.
@@ -78,7 +82,9 @@ const LIST: &str = "last list";
 const SORTING: &str = "sorting";
 const NERDS: &str = "stats for nerds";
 const WITH_TV: &str = "start with the TV";
+const LOGOS: &str = "logos";
 const ON: &str = "on";
+const OFF: &str = "off";
 
 fn main() -> ExitCode {
     let started = Instant::now();
@@ -137,6 +143,7 @@ fn run(started: Instant) -> Result<(), String> {
         zap: Zap::new(channels, started),
         browse: Browse::new(started),
         guide: Guide::open(&library.file),
+        logos: Logos::open(&library.file.with_file_name("logos.db"), setting(LOGOS).as_deref() != Some(OFF)),
         settings: None,
         facts: Facts { with_tv: setting(WITH_TV).as_deref() == Some(ON), ..Facts::default() },
         phone: None,
@@ -220,6 +227,7 @@ struct App {
     zap: Zap,
     browse: Browse,
     guide: Guide,
+    logos: Logos,
     /// The settings, over whatever else is open, and what they show.
     settings: Option<Settings>,
     facts: Facts,
@@ -289,6 +297,7 @@ impl App {
         World {
             channels: &self.zap.channels,
             guide: &self.guide,
+            logos: &self.logos,
             time: device::now(),
             now,
             watching: self.zap.at(),
@@ -378,7 +387,7 @@ impl App {
 
     fn show_nerds(&mut self, on: bool, library: &Library) {
         self.nerds = on.then(Nerds::default);
-        library.remember(NERDS, if on { ON } else { "off" }.into());
+        library.remember(NERDS, if on { ON } else { OFF }.into());
     }
 
     // The settings.
@@ -410,6 +419,7 @@ impl App {
             days: library.days,
             nerds: self.nerds.is_some(),
             time: device::now(),
+            logos: self.logos.on,
             with_tv: self.facts.with_tv,
         };
         settings.changed(&self.facts);
@@ -427,6 +437,10 @@ impl App {
         match asked {
             Asked::Closed => return self.close_settings(library),
             Asked::Days(days) => library.set_days(days),
+            Asked::Logos(on) => {
+                self.logos.on = on;
+                library.remember(LOGOS, if on { ON } else { OFF }.into());
+            }
             Asked::WithTv(on) => self.asking = Some((on, startup::set(ID, "Tellycine", on))),
             Asked::Nerds(on) => self.show_nerds(on, library),
             Asked::Show(playlist, which, on) => {
@@ -456,7 +470,7 @@ impl App {
             match answer {
                 Ok(()) => {
                     self.facts.with_tv = *on;
-                    library.remember(WITH_TV, if *on { ON } else { "off" }.into());
+                    library.remember(WITH_TV, if *on { ON } else { OFF }.into());
                 }
                 Err(_) => self.zap.say("The TV didn't allow that", now),
             }
@@ -676,6 +690,7 @@ impl App {
         let channels = &self.zap.channels;
         let shown = if self.browse.view.is_some() { self.browse.wants() } else { Vec::new() };
         let shown = shown.into_iter().filter_map(|at| channels.get(at));
+        self.logos.want(shown.clone().filter_map(|channel| channel.logo.as_ref()));
         self.guide.want(shown.chain(self.zap.current()).chain(self.zap.neighbours(NEAR)));
     }
 
@@ -746,6 +761,10 @@ impl App {
             Some(Do::Cut) => {
                 log!("cutting the connection");
                 self.tuner.cut();
+            }
+            Some(Do::Logos(on)) => {
+                log!("logos: {on}");
+                self.logos.on = on;
             }
             None => {}
         }
@@ -820,7 +839,11 @@ impl App {
             let moving = fading || self.browse.moving();
             let getting = self.zap.current().is_none() && library.busy();
             let busy = self.tuner.busy() || getting || self.tour.is_some() || self.guide.waiting();
-            let longest = if busy { BUSY } else { IDLE };
+            let longest = match self.logos.waiting() {
+                _ if busy => BUSY,
+                true => SOON,
+                false => IDLE,
+            };
             let nerds = self.nerds.as_ref().and_then(Nerds::wakes);
             let back = self.back.map(|since| since + HOLD);
             let wakes = [self.zap.wakes(), self.browse.wakes(), nerds, back].into_iter().flatten().min();

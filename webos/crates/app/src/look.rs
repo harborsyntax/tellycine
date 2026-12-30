@@ -17,6 +17,9 @@ pub const BLUE: Colour = [0.25, 0.5, 1.0, 1.0];
 pub const LIT: Colour = [1.0, 0.86, 0.69, 1.0];
 pub const ON_LIT: Colour = [0.16, 0.1, 0.03, 1.0];
 pub const FAINT_ON_LIT: Colour = [0.38, 0.28, 0.16, 1.0];
+/// Behind logos, and behind dark ones.
+pub const TILE: Colour = [0.178, 0.16, 0.146, 1.0];
+pub const LIGHT_TILE: Colour = [0.86, 0.84, 0.81, 1.0];
 /// Programmes in the guide: on now, over or later, and where nothing's known.
 pub const ON_NOW: Colour = [0.33, 0.26, 0.165, 1.0];
 pub const LATER: Colour = [0.178, 0.16, 0.146, 1.0];

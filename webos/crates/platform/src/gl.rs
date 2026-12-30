@@ -10,6 +10,7 @@ pub const TEXTURE_2D: c_uint = 0x0DE1;
 pub const UNSIGNED_BYTE: c_uint = 0x1401;
 pub const FLOAT: c_uint = 0x1406;
 pub const ALPHA: c_uint = 0x1906;
+pub const RGBA: c_uint = 0x1908;
 pub const VENDOR: c_uint = 0x1F00;
 pub const RENDERER: c_uint = 0x1F01;
 pub const VERSION: c_uint = 0x1F02;

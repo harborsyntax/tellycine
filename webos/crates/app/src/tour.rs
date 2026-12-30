@@ -23,6 +23,8 @@ enum Step {
     Hold(Key),
     /// Drops the connection, then lets it recover.
     Cut,
+    /// Shows channels' logos or doesn't.
+    Logos(bool),
 }
 
 #[derive(Debug, PartialEq)]
@@ -31,6 +33,7 @@ pub enum Do {
     /// A key that's being held.
     Repeat(Key),
     Cut,
+    Logos(bool),
 }
 
 pub struct Tour {
@@ -53,11 +56,12 @@ impl Tour {
         Tour::of(steps, now)
     }
 
-    /// Goes through the channel list and the guide instead.
+    /// Goes through the channel list and the guide instead, for a while without logos.
     pub fn guide(now: Instant) -> Tour {
-        use Step::{Hold, Pass};
+        use Step::{Hold, Logos, Pass};
         let mut steps = vec![Pass(Key::Left), Hold(Key::Down), Hold(Key::Up), Pass(Key::Right)];
-        for _ in 0..3 {
+        for logos in [true, false, true] {
+            steps.push(Logos(logos));
             steps.extend([Hold(Key::Down), Hold(Key::Right), Hold(Key::ChannelDown), Hold(Key::Left), Hold(Key::Up)]);
         }
         steps.push(Pass(Key::Guide));
@@ -88,20 +92,21 @@ impl Tour {
         }
         let done = match self.last {
             Some(Step::Hold(_)) => now - self.since >= HELD + LOOK,
-            Some(Step::Pass(_)) => now - self.since >= QUICK,
+            Some(Step::Pass(_) | Step::Logos(_)) => now - self.since >= QUICK,
             Some(Step::Cut) => now - self.since >= GIVE_UP,
             _ => self.playing_since.is_some_and(|since| now - since >= PLAY) || now - self.since >= GIVE_UP,
         };
         if !done {
             return None;
         }
-        if !matches!(self.last, Some(Step::Pass(_) | Step::Hold(_))) {
+        if !matches!(self.last, Some(Step::Pass(_) | Step::Hold(_) | Step::Logos(_))) {
             self.results.push(result());
         }
         (self.last, self.since, self.playing_since) = (self.steps.next(), now, None);
         match self.last? {
             Step::Press(key) | Step::Pass(key) | Step::Hold(key) => Some(Do::Press(key)),
             Step::Cut => Some(Do::Cut),
+            Step::Logos(on) => Some(Do::Logos(on)),
         }
     }
 

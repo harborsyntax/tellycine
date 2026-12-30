@@ -3,6 +3,7 @@
 
 use crate::channels::{Arranged, Channels, List, Mark};
 use crate::guide::{Guide, Programme};
+use crate::logos::Logos;
 use crate::times::{HOUR, MINUTE, half_hour};
 use platform::keys::Key;
 use std::time::{Duration, Instant};
@@ -53,6 +54,7 @@ pub enum Did {
 pub struct World<'a> {
     pub channels: &'a Channels,
     pub guide: &'a Guide,
+    pub logos: &'a Logos,
     /// In seconds since 1970, and by the app's own clock.
     pub time: i64,
     pub now: Instant,
@@ -760,7 +762,8 @@ mod tests {
             let Try { browse, channels, guide, start, time, watching, sounds } = self;
             let (now, sound) = (*start + Duration::from_millis(ms), sounds.len().checked_sub(1));
             let (time, watching) = (*time, *watching);
-            f(browse, World { channels, guide, time, now, watching, sounds, sound, nerds: false, days: 3 })
+            let logos = &Logos::default();
+            f(browse, World { channels, guide, logos, time, now, watching, sounds, sound, nerds: false, days: 3 })
         }
 
         fn down(&mut self, ms: u64, key: Key) -> Option<Did> {

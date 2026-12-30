@@ -4,6 +4,7 @@
 
 pub mod file;
 pub mod guide;
+pub mod logos;
 pub mod pace;
 pub mod refresh;
 
@@ -12,6 +13,7 @@ use refresh::Fetched;
 pub use rusqlite::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
+use std::sync::Arc;
 use stream::http::Source;
 
 /// Added to only at the end: each is run once, in order.
@@ -164,6 +166,8 @@ pub struct Channel {
     pub category: Option<usize>,
     /// What it's called in its playlist's guide.
     pub guide_id: Option<String>,
+    /// The address of its logo.
+    pub logo: Option<Arc<str>>,
     pub source: Source,
 }
 
@@ -371,7 +375,7 @@ impl Store {
         let mut channels = self.0.prepare(
             "SELECT id, name,
                  iif(EXISTS (SELECT 1 FROM channels WHERE playlist = ?1 AND number IS NOT NULL), number, position + 1),
-                 category, address, user_agent, referrer, guide_id
+                 category, address, user_agent, referrer, guide_id, logo
              FROM channels WHERE playlist = ?1 AND (category IS NULL OR category NOT IN (
                  SELECT position FROM categories JOIN hidden_categories USING (playlist, name) WHERE playlist = ?1
              )) ORDER BY position",
@@ -390,6 +394,7 @@ impl Store {
                     number: row.get(2)?,
                     category: row.get::<_, Option<usize>>(3)?.map(|category| first + category),
                     guide_id: row.get(7)?,
+                    logo: row.get(8)?,
                     source: Source {
                         address: row.get(4)?,
                         user_agent: row.get(5)?,
