@@ -149,6 +149,16 @@ impl Reader {
                         Item::Tracks(tracks)
                     }
                     Item::Packet(mut packet) => {
+                        if let Some(pts) = packet.pts {
+                            let known = progress.clock.astray.contains_key(&packet.pid);
+                            let by = progress.clock.astray(packet.pid, pts);
+                            if !known && by != 0 {
+                                let (pid, by) = (packet.pid, by / (SECOND / 1000));
+                                self.tell
+                                    .step(format!("track {pid}'s times aren't the others', so they're moved {by} ms"));
+                            }
+                            packet.pts = Some(pts + by);
+                        }
                         if let Some(joining) = &mut join {
                             let look = !fruitless && Instant::now() < joining.until;
                             if !joining.take(&packet, &mut progress.clock, look) {
@@ -191,9 +201,19 @@ struct Clock {
     before: i64,
     /// The time of the last packet passed on, for each track.
     last: HashMap<u16, i64>,
+    /// What to add to each track's times first, for one that's on a clock of its own.
+    astray: HashMap<u16, i64>,
 }
 
 impl Clock {
+    /// What to add to a track's times for them to go with the others'. A channel can send sound whose
+    /// times are minutes or hours from the picture's. What's sent together is meant together, near enough.
+    fn astray(&mut self, track: u16, pts: i64) -> i64 {
+        let others = self.last.values().max().map(|last| last - self.shift);
+        let by = others.map(|others| others - pts).filter(|by| by.abs() > JUMP).unwrap_or(0);
+        *self.astray.entry(track).or_insert(by)
+    }
+
     fn place(&mut self, track: u16, pts: i64) -> i64 {
         let time = match self.last.get(&track).copied() {
             None => pts + self.shift,
@@ -383,6 +403,37 @@ mod tests {
         assert_eq!((again.len(), again[video.len()]), (2 * video.len(), video.last().unwrap() + PICTURE));
         assert!(heard.windows(2).all(|w| w[1] > w[0]), "{heard:?}");
         assert!(heard.len() > sound.len());
+    }
+
+    #[test]
+    fn a_track_on_a_clock_of_its_own_goes_with_the_others() {
+        let (tracks, packets) = stream();
+        let (video, sound) = (of(VIDEO, &all(&packets)), of(SOUND, &all(&packets)));
+        for by in [-40_000 * SECOND, -60 * SECOND, 60 * SECOND, 5_000 * SECOND] {
+            let mut progress = Progress { tracks: tracks.clone(), ..Progress::default() };
+            let mut out = Vec::new();
+            // It drops halfway, and the server sends it all again.
+            for (count, again) in [(packets.len() / 2, false), (packets.len(), true)] {
+                let mut join = again.then(|| Join::new(&progress, Instant::now()));
+                for mut packet in stream().1.into_iter().take(count) {
+                    let pts = packet.pts.unwrap() + if packet.pid == SOUND { by } else { 0 };
+                    let pts = pts + progress.clock.astray(packet.pid, pts);
+                    packet.pts = Some(pts);
+                    if join.as_mut().is_none_or(|join| join.take(&packet, &mut progress.clock, true)) {
+                        out.push((packet.pid, progress.clock.place(packet.pid, pts)));
+                    }
+                }
+            }
+            assert_eq!(of(VIDEO, &out), video);
+            let heard = of(SOUND, &out);
+            let moved = heard[0] - sound[0];
+            assert!(moved.abs() < SECOND, "{by} leaves it {moved} out");
+            assert_eq!(heard, sound.iter().map(|time| time + moved).collect::<Vec<_>>());
+        }
+        // One that's only a little out is meant to be.
+        let mut clock = Clock::default();
+        clock.place(VIDEO, 100 * SECOND);
+        assert_eq!((clock.astray(SOUND, 95 * SECOND), clock.astray(SOUND, 0)), (0, 0));
     }
 
     #[test]

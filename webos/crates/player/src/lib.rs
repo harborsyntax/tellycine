@@ -463,8 +463,13 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
     // The one kind that's changed on the way, so the one that isn't sure to work.
     let mut doubtful = opening.format.audio.is_some_and(|(codec, _)| codec == Codec::MpegAudio);
     let mut first_fed: Option<Instant> = None;
+    let mut heard = false;
     let mut sort = |packet: Packet, video: &mut Queue, audio: &mut Queue| {
         let time = packet.pts.map(|pts| (pts - opening.start) * 100_000 / 9);
+        if let Some(time) = time.filter(|_| Some(packet.pid) == opening.audio && !std::mem::replace(&mut heard, true)) {
+            let from = (time - video.last) / 1_000_000;
+            tell.step(format!("the first sound is {from} ms from the picture it's sent with"));
+        }
         if packet.pid == opening.video {
             video.push(time, packet.data, waiting);
         } else if Some(packet.pid) != opening.audio {
