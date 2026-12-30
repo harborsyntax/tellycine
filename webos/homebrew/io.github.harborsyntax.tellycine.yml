@@ -18,4 +18,15 @@ screenshots:
   - url: https://raw.githubusercontent.com/harborsyntax/tellycine/main/webos/screenshots/options.jpg
     caption: A channel's options
 description: |
-  Fully native webOS version of the Tellycine IPTV app with a focus on speed
+  Fully native webOS version of the Tellycine IPTV app with a focus on speed.
+
+  Written in Rust, instead of being a web app.
+
+  Uses the TV's own decoder in up to 4K HDR.
+
+  Features:
+
+  - Multiple playlists with EPG support
+  - Add playlists via your phone
+  - Fast browsing with full TV Guide
+  - Multi-view - Up to 2 simultaneous channels, both with optional sound
