@@ -83,7 +83,7 @@ const ON: &str = "on";
 fn main() -> ExitCode {
     let started = Instant::now();
     let path = log::start(started);
-    log!("Tellycine {} for webOS, test build", env!("CARGO_PKG_VERSION"));
+    log!("Tellycine {} for webOS", env!("CARGO_PKG_VERSION"));
     if let Some(path) = path {
         log!("log: {}", path.display());
     }

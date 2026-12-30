@@ -2,7 +2,7 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** milestones 0 and 1 are done. Milestones 2 and 3 are built and measured, and in use with a full playlist and guide. Milestone 4 is on the TV: playlists have been added from a phone and removed on the TV, and guides of 13 to 31 MB were read while a channel played without dropping a picture. Sound that's MPEG plays too. Playlists to choose from in the guide, sorting, filtering, hiding categories and holding Back to go back to the picture are on it too: the TV gives the app a held Back as its Exit key once it's asked to. Still to try there are choosing between sound tracks, starting with the TV, and a run of more than 12 minutes.
+**Status:** milestones 0 and 1 are done. Milestones 2 and 3 are built and measured, and in use with a full playlist and guide. Milestone 4 is on the TV: playlists have been added from a phone and removed on the TV, and guides of 13 to 31 MB were read while a channel played without dropping a picture. Sound that's MPEG plays too. Playlists to choose from in the guide, sorting, filtering, hiding categories and holding Back to go back to the picture are on it too: the TV gives the app a held Back as its Exit key once it's asked to. Still to try there are choosing between sound tracks, starting with the TV, and a run of more than 12 minutes. Milestone 5 is version 0.1.0.
 
 **The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
 
@@ -153,14 +153,14 @@ Builds are made in the cloud and installed from a PC on the same network as the 
 
 1. `tools/build.sh` builds and packs the app.
 2. `tools/publish-test-build.sh` puts it on the `webos-builds` branch, which only ever holds the latest one.
-3. `tools/deploy.sh`, run on the PC, downloads it, checks it, installs it over SSH, opens it and shows its log.
+3. `tools/deploy.sh`, run on the PC with the commit and checksum that printed, downloads it, checks it, installs it over SSH, opens it and shows its log.
 
 Playlists, or single test channels, go in a file beside `deploy.sh`: see the [README](README.md#playlists).
 
 ## Effects on the Android app
 
 - **Releases:** webOS releases are tagged `webos-v0.1.0` and **never marked "latest"**. The Downloader address (`releases/latest/download/tellycine.apk`) follows the latest release, so a webOS one there would break Android TV updates.
-- **CI:** a separate workflow for `webos/`. The Android and Release workflows ignore changes there.
+- **CI:** a [separate workflow](../.github/workflows/webos.yml) for `webos/`, which also makes the releases. The Android and Release workflows ignore changes there.
 - **Google Play:** not affected.
 
 ## Risks

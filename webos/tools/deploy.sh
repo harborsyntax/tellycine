@@ -1,21 +1,33 @@
 #!/usr/bin/env bash
-# Installs a test build on a rooted TV, opens it and shows its log. Runs on any computer that reaches
-# the TV, including Windows with Git Bash: deploy.sh <TV's address> <commit> <sha256> [tour|"guide tour"|public]
+# Installs the app on a rooted TV, opens it and shows its log. Runs on any computer that reaches the TV
+# and can log in to it as root with an SSH key, including Windows with Git Bash:
+#   deploy.sh <TV's address> <version> [tour|"guide tour"|public]            a release, such as 0.1.0
+#   deploy.sh <TV's address> <commit> <sha256> [tour|"guide tour"|public]    a test build
+# tools/publish-test-build.sh prints a test build's commit and checksum.
 # With "tour", the app changes channel by itself in different ways and times them. "guide tour" goes
 # through the channel list and guide. "public" is a tour of public test streams, leaving your playlists
 # alone.
-# tools/publish-test-build.sh prints the commit and checksum. If there's a playlists.txt beside it, that
-# goes to the TV too, one playlist a line: "name = M3U link" or "name = server username password", either
-# with links to guides after it if the provider's own isn't the one to use. The app adds or changes those
-# when the file has changed. They're removed on the TV.
+# If there's a playlists.txt beside it, that goes to the TV too, one playlist a line: "name = M3U link" or
+# "name = server username password", either with links to guides after it if the provider's own isn't the
+# one to use. The app adds or changes those when the file has changed. They're removed on the TV.
 # Without one, channels.txt can list single channels: "name = address". Keep both out of git, as they
 # hold logins.
 set -euo pipefail
-tv=$1 commit=$2 sha256=$3 params=${4:+,\"params\":{\"$4\":true\}}
+tv=$1
+if [[ $2 == *.* ]]; then
+    address=https://github.com/harborsyntax/tellycine/releases/download/webos-v$2/tellycine-webos-v$2.ipk
+    sha256=$(curl -fsSL "$address.sha256" | cut -d" " -f1)
+    shift 2
+else
+    address=https://raw.githubusercontent.com/harborsyntax/tellycine/$2/tellycine.ipk
+    sha256=$3
+    shift 3
+fi
+params=${1:+,\"params\":{\"$1\":true\}}
 id=app.tellycine.webos
 folder=/media/developer/apps/usr/palm/applications/$id
 
-curl -fsSL -o tellycine.ipk "https://raw.githubusercontent.com/harborsyntax/tellycine/$commit/tellycine.ipk"
+curl -fsSL -o tellycine.ipk "$address"
 echo "$sha256 *tellycine.ipk" | sha256sum -c -
 
 connect() { ssh -q -o BatchMode=yes -o ConnectTimeout=8 "$@"; }

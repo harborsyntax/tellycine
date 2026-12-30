@@ -1,9 +1,12 @@
 name: Android CI
 
+# The webOS app has a workflow of its own.
 on:
   push:
     branches: [ "**" ]
+    paths-ignore: [ "webos/**", ".github/workflows/webos.yml" ]
   pull_request:
+    paths-ignore: [ "webos/**", ".github/workflows/webos.yml" ]
   workflow_dispatch:
 
 concurrency:

@@ -15,6 +15,9 @@ Tellycine isn't on the Play Store yet. It's distributed as an APK on GitHub.
 ## On a TV
 See [Android TV & Google TV](Android-TV.md#installing-on-a-tv): the Downloader app can fetch the latest version from a fixed address.
 
+## On an LG TV
+LG TVs have an app of their own, for rooted TVs: see [Tellycine for LG webOS](https://github.com/harborsyntax/tellycine/blob/main/webos/README.md#installing).
+
 ## Updating
 Install the new APK over the existing app. Your playlists, favourites and settings are kept.
 

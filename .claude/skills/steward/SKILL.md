@@ -38,6 +38,14 @@ A release is a PR that bumps the version, with all of these:
 - `fastlane/metadata/android/en-GB/changelogs/<versionCode>.txt`: Google Play's "What's new", at most 500 characters. Check it with `python3 .github/scripts/play.py notes`; the Release workflow refuses to publish if it's missing or too long.
 - Changes to `docs/` where behaviour or settings changed.
 
+### The webOS app
+
+`webos/` is released separately, by the webOS workflow, which also lints, tests and builds it. Android CI, Screenshots and the Android Release workflow ignore changes there.
+
+- A release is a PR that changes the version in `webos/Cargo.toml` (with `Cargo.lock`) and `webos/ipk/appinfo.json`, and adds `webos/release-notes/v<version>.md`. Merging publishes `webos-v<version>`.
+- It must never be marked "latest". After one, check `gh api repos/harborsyntax/tellycine/releases/latest --jq .tag_name` still gives the Android version.
+- Before each push that touches it, run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` in `webos/`.
+
 ## Merging
 
 - Merge only when the user asks.

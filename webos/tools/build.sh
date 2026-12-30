@@ -21,6 +21,7 @@ cargo build --release --locked --target "$target" -p tellycine
 rm -rf out
 mkdir -p out/app
 cp ipk/* "target/$target/release/tellycine" out/app/
+tools/licences.py out/app/LICENSES.txt
 "$WEBOS_SDK/ares/ares-package" out/app -o out > /dev/null
 mv out/*.ipk out/tellycine.ipk
 ls -l out/tellycine.ipk

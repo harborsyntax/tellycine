@@ -1,6 +1,18 @@
 # Tellycine for LG webOS
 
-A native Live TV app for rooted LG TVs, in Rust. It plays channels, with a guide, a channel list, categories and favourites, and playlists are added from a phone. See the [plan](PLAN.md).
+A native Live TV app for rooted LG TVs, written in Rust, with a focus on speed. It plays channels, with a guide, a channel list, categories and favourites, and playlists are added from a phone. The [plan](PLAN.md) has how it's made and what's been measured.
+
+## Installing
+You need a [rooted](https://www.webosbrew.org/rooting/) LG TV, and a computer on the same network that can log in to it as `root` over SSH with a key. It's been tried on an OLED GX (2020) with webOS 5.6. On Windows, run these in Git Bash:
+
+```bash
+curl -fLO https://raw.githubusercontent.com/harborsyntax/tellycine/main/webos/tools/deploy.sh
+bash deploy.sh <the TV's address> 0.1.0
+```
+
+That downloads the version you ask for from the [releases](https://github.com/harborsyntax/tellycine/releases?q=webos), checks it, installs it and opens it. The app is then on the TV's home screen. The `.ipk` in the release is an ordinary webOS package, so other ways of installing one should work too, but haven't been tried.
+
+To update, install the new version the same way. Playlists, favourites and settings are kept in `/media/developer/app.tellycine.webos`, and stay there if you remove the app: delete that folder too if you want them gone.
 
 ## Playlists
 The first time it opens, the app shows a code to scan. That opens a page on your phone, served by the TV itself, where you add an Xtream login, an M3U link or a playlist file. Both have to be on the same network. A playlist is tried before it's added, so a mistake is told on the phone. To change a playlist's address or login, add it again with the same name.
@@ -48,7 +60,7 @@ A sound track is remembered for its channel.
 The pointer works too: it highlights, a click is OK, and the wheel goes up and down.
 
 ## Building
-On Linux (x86-64), with [rustup](https://rustup.rs) and CMake:
+On Linux (x86-64), with [rustup](https://rustup.rs), CMake and Python 3:
 
 ```bash
 tools/setup.sh   # once: gets the webOS SDK and builds SDL, in ~/webos-sdk (or $WEBOS_SDK)
@@ -69,8 +81,9 @@ tools/build.sh   # out/tellycine.ipk
 | `crates/stream` | HTTP, MPEG-TS, and reading what the video and sound are. `tests/data` holds short streams made with ffmpeg. |
 | `crates/ui` | Draws text and boxes. |
 | `ipk` | `appinfo.json`, icons and splash screen (made from `branding/` by `tools/icons.js`). |
-| `tools` | Set-up, building, and installing test builds on a TV (`publish-test-build.sh`, then `deploy.sh` from a computer that reaches it). |
+| `tools` | Set-up, building, the libraries' licences, and installing on a TV: `deploy.sh`, from a computer that reaches it, takes a release's version or a test build that `publish-test-build.sh` has put on the `webos-builds` branch. |
 
-The version is in `Cargo.toml` and `ipk/appinfo.json`; `build.sh` checks they match.
+### Releasing
+The version is in `Cargo.toml` and `ipk/appinfo.json`; `build.sh` checks they match. To release, change it in both, run `cargo check` so that `Cargo.lock` follows, and say what's new in `release-notes/v<version>.md`. The [webOS workflow](../.github/workflows/webos.yml) tests and builds every change, and publishes `webos-v<version>` when a new version reaches `main`. These releases are never marked "latest": Android TVs update from the address of the latest one.
 
 The log is `tellycine.log` beside the program on the TV, started again each time the app opens. The one before is kept as `tellycine.last.log`.
