@@ -359,12 +359,17 @@ fn opening(waiting: &Waiting, wanted: &Wanted, around: &Around) -> Result<Openin
             Some(Item::Packet(packet)) => {
                 if video.as_ref().is_some_and(|t| t.pid == packet.pid) {
                     if found.is_none()
-                        && let (Some(pts), Some(track)) = (packet.pts, &video)
+                        && let (Some(pts), Some(track)) = (packet.pts, &mut video)
                         && let Some(picture) = video::start(track.codec, &packet.data)
                     {
                         found = Some((picture, video::mastering(&packet.data), pts));
                         (since, latest) = (Instant::now(), pts);
                         tell.step("first complete picture");
+                        let codec = video::really(track.codec, &packet.data);
+                        if codec != track.codec {
+                            tell.step(format!("its picture is really {codec:?}"));
+                            track.codec = codec;
+                        }
                     }
                     if found.is_none() {
                         waiting.done(packet.data.len());

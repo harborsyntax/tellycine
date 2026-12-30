@@ -83,6 +83,23 @@ fn interlaced_sd() {
 }
 
 #[test]
+fn a_picture_labelled_as_something_else() {
+    let (tracks, packets, _) = read("mpeg2-as-h264", 1000);
+    assert_eq!(tracks[0].codec, Codec::H264);
+    let (_, right, _) = read("mpeg2-576i-ac3", 1000);
+    for (packet, right) in packets.iter().zip(&right).filter(|(p, _)| p.pid == tracks[0].pid) {
+        assert_eq!(video::really(Codec::H264, &packet.data), Codec::Mpeg2);
+        assert_eq!(video::start(Codec::H264, &packet.data), video::start(Codec::Mpeg2, &right.data));
+    }
+    // What's labelled as it should be stays that way.
+    for name in ["h264-720p-aac", "h264-1080i-mp2", "hevc-2160p-hdr10-eac3"] {
+        let (tracks, packets, _) = read(name, 1000);
+        let mut pictures = packets.iter().filter(|p| p.pid == tracks[0].pid);
+        assert!(pictures.all(|p| video::really(tracks[0].codec, &p.data) == tracks[0].codec), "{name}");
+    }
+}
+
+#[test]
 fn hd() {
     let found = look("h264-720p-aac");
     assert_eq!(found.codecs, [Codec::H264, Codec::Aac]);

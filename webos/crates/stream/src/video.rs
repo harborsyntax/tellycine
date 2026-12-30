@@ -36,7 +36,7 @@ pub struct Mastering {
 }
 
 /// The parts of a picture's data, without the start codes between them.
-fn units(data: &[u8]) -> impl Iterator<Item = &[u8]> {
+fn units(data: &[u8]) -> Vec<&[u8]> {
     let mut starts = Vec::new();
     let mut at = 0;
     while at + 3 < data.len() {
@@ -48,7 +48,7 @@ fn units(data: &[u8]) -> impl Iterator<Item = &[u8]> {
         }
     }
     let ends: Vec<usize> = starts.iter().skip(1).map(|s| s - 3).chain([data.len()]).collect();
-    starts.into_iter().zip(ends).map(|(from, to)| &data[from..to])
+    starts.into_iter().zip(ends).map(|(from, to)| &data[from..to]).filter(|unit| !unit.is_empty()).collect()
 }
 
 /// Takes out the bytes video adds to keep start codes out of its headers.
@@ -66,10 +66,23 @@ fn plain(unit: &[u8]) -> Vec<u8> {
     out
 }
 
+/// What a picture's coded with, as streams can say H264 when it's MPEG-2. Every MPEG-2 picture has one of
+/// these parts, and H264 and HEVC never do.
+fn coding(says: Codec, units: &[&[u8]]) -> Codec {
+    if units.iter().any(|unit| matches!(unit[0], 0xB3 | 0xB5 | 0xB8)) { Codec::Mpeg2 } else { says }
+}
+
+/// The same, from a picture's data.
+pub fn really(says: Codec, data: &[u8]) -> Codec {
+    coding(says, &units(data))
+}
+
 /// What the picture is, if playing can start with it: it carries its own sequence header, as every
 /// complete picture in a broadcast does.
-pub fn start(codec: Codec, data: &[u8]) -> Option<Picture> {
-    units(data).find_map(|unit| match codec {
+pub fn start(says: Codec, data: &[u8]) -> Option<Picture> {
+    let units = units(data);
+    let codec = coding(says, &units);
+    units.iter().find_map(|unit| match codec {
         Codec::H264 if unit[0] & 0x1F == 7 => h264(&plain(&unit[1..])),
         Codec::Hevc if unit[0] >> 1 & 0x3F == 33 => hevc(&plain(unit.get(2..)?)),
         Codec::Mpeg2 if unit[0] == 0xB3 => mpeg2(data, &unit[1..]),
@@ -85,7 +98,7 @@ fn mpeg2(data: &[u8], unit: &[u8]) -> Option<Picture> {
     bits.skip(4)?;
     let rate = RATES.get((bits.take(4)? as usize).wrapping_sub(1)).copied();
     // The extension after it says whether every frame is whole.
-    let extension = units(data).find(|u| u.len() > 2 && u[0] == 0xB5 && u[1] >> 4 == 1);
+    let extension = units(data).into_iter().find(|u| u.len() > 2 && u[0] == 0xB5 && u[1] >> 4 == 1);
     Some(Picture { width, height, rate, interlaced: extension.is_some_and(|u| u[2] & 0x08 == 0), colour: None })
 }
 
@@ -308,7 +321,7 @@ fn hevc_rest(bits: &mut Bits, layers: u32, picture: &mut Picture) -> Option<()> 
 pub fn mastering(data: &[u8]) -> Option<Mastering> {
     let mut out = Mastering::default();
     let mut found = false;
-    for unit in units(data).filter(|u| u[0] >> 1 & 0x3F == 39 && u.len() > 2) {
+    for unit in units(data).into_iter().filter(|u| u[0] >> 1 & 0x3F == 39 && u.len() > 2) {
         let message = plain(&unit[2..]);
         let mut rest = &message[..];
         while rest.len() > 2 {

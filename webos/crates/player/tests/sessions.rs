@@ -161,6 +161,17 @@ fn mpeg_sound_is_decoded_first() {
     assert!(sound.windows(2).all(|w| w[1] - w[0] == 32), "{sound:?}");
 }
 
+#[test]
+fn a_picture_labelled_as_something_else_is_played_as_what_it_is() {
+    let did = Arc::new(Mutex::new(Vec::new()));
+    let session = open(serve("mpeg2-as-h264"), &did, None);
+    wait("the pictures", || times(&did.lock().unwrap(), Kind::Video).len() > 5);
+    session.close().wait();
+    let did = did.lock().unwrap();
+    let Did::Load(format) = &did[0] else { panic!("{:?}", did[0]) };
+    assert_eq!((format.video, format.picture.width, format.picture.height), (Codec::Mpeg2, 720, 576));
+}
+
 /// The last time in a stream's pictures and in its sound, in milliseconds.
 fn last_times(name: &str) -> [i64; 2] {
     let items = stream::ts::Demuxer::default().feed(&file(name));
