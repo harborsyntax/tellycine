@@ -28,6 +28,8 @@ const WAIT_FOR_SOUND: Duration = Duration::from_millis(1500);
 /// How long a decoder that's been given enough has to start with sound it may not take.
 const START: Duration = Duration::from_secs(3);
 const ENOUGH_TO_START: i64 = 2_000_000_000;
+/// How long to go on sorting what's arrived before giving the decoder more.
+const SORTING: Duration = Duration::from_millis(5);
 /// How long past the last picture's time to call it stopped.
 const STALLED: Duration = Duration::from_millis(400);
 /// How soon to log how it's going, and at most how long until the next time: each is twice the last.
@@ -561,7 +563,9 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
             }
             continue;
         }
-        // Whatever's arrived, waiting for more only if the decoder has nothing to do.
+        // Whatever's arrived, waiting for more only if the decoder has nothing to do. Changing sound takes
+        // time, so the decoder gets what there is between.
+        let since = Instant::now();
         let mut wait = Duration::from_millis(if busy { 0 } else { 4 });
         loop {
             match waiting.next(wait, closer) {
@@ -574,6 +578,9 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
                 }
             }
             wait = Duration::ZERO;
+            if since.elapsed() > SORTING {
+                break;
+            }
         }
     }
 }
