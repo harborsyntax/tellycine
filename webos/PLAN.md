@@ -2,7 +2,7 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** milestones 0 and 1 are done. Milestones 2 and 3 are built and measured, and in use with a full playlist and guide. Milestone 4 is on the TV: playlists have been added from a phone and removed on the TV, and guides of 13 to 31 MB were read while a channel played without dropping a picture. Sound that's MPEG plays too. Playlists to choose from in the guide, sorting, filtering, hiding categories and holding Back to go back to the picture are on it too: the TV gives the app a held Back as its Exit key once it's asked to. Still to try there are choosing between sound tracks, starting with the TV, and a run of more than 12 minutes. Milestone 5 is version 0.1.0.
+**Status:** milestones 0 and 1 are done. Milestones 2 and 3 are built and measured, and in use with a full playlist and guide. Milestone 4 is on the TV: playlists have been added from a phone and removed on the TV, and guides of 13 to 31 MB were read while a channel played without dropping a picture. Sound that's MPEG plays too. Playlists to choose from in the guide, sorting, filtering, hiding categories and holding Back to go back to the picture are on it too: the TV gives the app a held Back as its Exit key once it's asked to. A channel has played for an hour without dropping a picture. Still to try there are choosing between sound tracks, and starting with the TV. Milestone 5 is version 0.1.0. Version 0.2.0 adds [channel logos](#channel-logos) and [two channels at once](#several-channels-at-once).
 
 **The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
 
@@ -147,6 +147,41 @@ Each one ends with something to try on the TV. The riskiest parts come first.
 | **4. Everyday use** | Add from phone, settings, automatic refresh, resume, start with the TV (optional) | You can use it for a week without a PC |
 | **5. Release** | CI, IPK on GitHub, docs | 0.1.0 installed from GitHub |
 
+## After the first version
+
+### Channel logos
+
+In the guide and the channel list, with a setting to turn them off. They're fetched in the background, made small once and kept on the TV. On the GX, going through the guide with a channel playing runs at 50 frames a second (its picture rate) with and without them, and no picture was dropped. Of the first 500, 498 loaded.
+
+### Several channels at once
+
+What the GX (webOS 5.6.2) did in a test with four clips at 50 pictures a second:
+
+| Tried | What happened |
+| --- | --- |
+| Two, one asked for as `main_video` and the other as `sub_video` (`option.avSink.videoSink.type`) | **Both play** at 50 a second with none dropped, first pictures after 0.65 s |
+| Two, without saying which | The second takes the first one's place |
+| Three or four | Refused, or one of those playing is stopped |
+| `graphic` | Never starts. It's LG's name for decoding H.264 on the processor |
+| Two, with room for 4K each | Both stop: 4K at 60 takes every HEVC decoder |
+
+- **Two is what the hardware shows.** There are two video outputs, main and sub, and a third picture has nowhere to go.
+- **Decoders are counted too.** There are four: up to 720p takes one, 1080p two, and 4K two to four. So each channel has to ask for its own size, not 4K as one alone does.
+- **A third and fourth** would have to be decoded by the processor. That hasn't been tried, and it's unlikely to keep up with HD at 50 pictures a second.
+- **Sound:** the TV has one main output for the sound of its players (`main_sound`). The last to start takes it, and the other is told it's disconnected (news 10002, code 16) and freezes, picture and all. Both channels having sound is what stopped one of them the first time multi-view was on the TV; in the test above only one clip had any. These were tried, and changed nothing: a `floating` window type for one or both, `audioActivate: false`, and `needAudio: false` while still naming the sound.
+- **`useSoftwareAudioDecoder`** isn't used, though it lets the TV mix sounds. Once a player has had it, the TV refuses every player that asks for a sound decoder of its own until the app is closed. That's what stopped every channel after multi-view.
+
+**Multi-view** is built for two on that basis, with the Android app's layouts and options.
+
+- **The app plays both sounds itself.** The players are only given the pictures, and not told there's any sound. It's decoded with the TV's own copy of FFmpeg (`libavcodec.so.58`, an LGPL build that's loaded from the TV and not shipped) and goes to PulseAudio, which the TV mixes its apps with. So both can be heard, each with its volume, and turning one on or off is immediate.
+- **It's kept in step** with the time the player gives for the picture. Sound that's more than 25 ms off on average is moved. Here, with a real mixer and a pretend player, it came out within 10 ms of the picture.
+- **Starting it opens the first channel again,** for the main output and with only the decoders it needs, as one alone sets nearly all of them aside. The second waits for that. Until the second has been picked, the first plays on.
+- **Leaving it** doesn't open the channel again if it's on the main output with stereo sound. One on the sub output has to be.
+- **A channel that fails** is tried three more times, then left until it's asked for, as opening it for ever could cost the other its connection. If the TV gives one's decoders to the other, it isn't tried again by itself.
+- **HLS channels** are played by LG's own player, sound included, so two of those at once would still stop each other.
+- **On the GX,** with two 1080p channels at 50 pictures a second, one with AAC sound and one with Dolby Digital Plus: both played for two minutes with sound from both and none of the 3,472 pictures each had shown by the last count dropped. First pictures came about a second after starting it. The sound was moved once, by 27 ms, and was then within 8 ms on average. Channels alone still opened afterwards.
+- **Not tried on the TV yet:** a 4K channel in multi-view, changing one of the two, and two HLS channels.
+
 ## Testing on the TV
 
 Builds are made in the cloud and installed from a PC on the same network as the TV:
@@ -171,7 +206,7 @@ Playlists, or single test channels, go in a file beside `deploy.sh`: see the [RE
 | Rust asks for a newer Linux than the GX has (4.15, against 4.4) | It runs, including threads and networking. C++ is the fallback |
 | Channel changes are slow when formats differ | They aren't: under a second between formats, unless the provider is slow |
 | An LG update could remove root | Keep automatic updates off. LG has patched the known methods in current webOS 5 firmware |
-| Licences: Płyń is GPL-3.0, Kodi GPL-2.0 or later, SS4S LGPL-3.0, and Tellycine has no licence file | Learn from them, copy no code |
+| Licences: Płyń is GPL-3.0, Kodi GPL-2.0 or later, SS4S LGPL-3.0, and Tellycine is MIT | Learn from them, copy no code |
 
 ## Sources
 

@@ -78,7 +78,7 @@ impl Decoder for Pretend {
     }
 }
 
-fn open(address: String, did: &Arc<Mutex<Vec<Did>>>, after: Option<Closing>) -> Session {
+fn open(address: String, did: &Arc<Mutex<Vec<Did>>>, after: Vec<Closing>) -> Session {
     let did = did.clone();
     Session::open(
         Source::new(address),
@@ -105,7 +105,7 @@ fn times(did: &[Did], kind: Kind) -> Vec<i64> {
 #[test]
 fn a_stream_is_fed_in_order_from_its_first_picture() {
     let did = Arc::new(Mutex::new(Vec::new()));
-    let session = open(serve("h264-720p-aac"), &did, None);
+    let session = open(serve("h264-720p-aac"), &did, Vec::new());
     wait("the pictures", || times(&did.lock().unwrap(), Kind::Video).len() == 19);
     let mut playing = false;
     while let Some(told) = session.next() {
@@ -128,9 +128,9 @@ fn a_stream_is_fed_in_order_from_its_first_picture() {
 #[test]
 fn the_old_channel_lets_go_of_the_decoder_before_the_new_one_takes_it() {
     let did = Arc::new(Mutex::new(Vec::new()));
-    let first = open(serve("h264-720p-aac"), &did, None);
+    let first = open(serve("h264-720p-aac"), &did, Vec::new());
     wait("the first channel", || did.lock().unwrap().len() > 5);
-    let second = open(serve("hevc-2160p-hdr10-eac3"), &did, Some(first.close()));
+    let second = open(serve("hevc-2160p-hdr10-eac3"), &did, vec![first.close()]);
     wait("the second channel", || did.lock().unwrap().iter().filter(|d| matches!(d, Did::Load(_))).count() == 2);
     second.close().wait();
     let did = did.lock().unwrap();
@@ -141,7 +141,7 @@ fn the_old_channel_lets_go_of_the_decoder_before_the_new_one_takes_it() {
 #[test]
 fn mpeg_sound_is_decoded_first() {
     let did = Arc::new(Mutex::new(Vec::new()));
-    let session = open(serve("h264-1080i-mp2"), &did, None);
+    let session = open(serve("h264-1080i-mp2"), &did, Vec::new());
     wait("the sound", || times(&did.lock().unwrap(), Kind::Audio).len() > 5);
     let mut sounds = None;
     while let Some(told) = session.next() {
@@ -164,7 +164,7 @@ fn mpeg_sound_is_decoded_first() {
 #[test]
 fn a_picture_labelled_as_something_else_is_played_as_what_it_is() {
     let did = Arc::new(Mutex::new(Vec::new()));
-    let session = open(serve("mpeg2-as-h264"), &did, None);
+    let session = open(serve("mpeg2-as-h264"), &did, Vec::new());
     wait("the pictures", || times(&did.lock().unwrap(), Kind::Video).len() > 5);
     session.close().wait();
     let did = did.lock().unwrap();
@@ -185,7 +185,7 @@ fn sound_on_a_clock_of_its_own_goes_with_the_picture() {
     // twice, holding back whichever's later each time.
     for (name, by) in [("h264-mp2-behind", 571_000), ("h264-mp2-ahead", -571_000)] {
         let did = Arc::new(Mutex::new(Vec::new()));
-        let session = open(serve(name), &did, None);
+        let session = open(serve(name), &did, Vec::new());
         let [picture, sound] = last_times(name);
         let last = |kind| times(&did.lock().unwrap(), kind).last().copied().unwrap_or(0);
         // How far apart the last of each are, which should be as they were to begin with.
@@ -211,7 +211,7 @@ fn with_late_sound(from: f64) -> (Option<Codec>, bool, Option<String>) {
     let is_sound = |packet: &[u8]| (packet[1] & 0x1F, packet[2]) == (1, 1);
     let kept = whole.chunks(188).enumerate().filter(|(i, p)| !is_sound(p) || *i as f64 >= from * count as f64);
     let did = Arc::new(Mutex::new(Vec::new()));
-    let session = open(serve_data(kept.flat_map(|(_, p)| p.to_vec()).collect()), &did, None);
+    let session = open(serve_data(kept.flat_map(|(_, p)| p.to_vec()).collect()), &did, Vec::new());
     wait("the pictures", || times(&did.lock().unwrap(), Kind::Video).len() >= 130);
     session.cut();
     let (mut started, mut came, mut said) = (None, false, None);
@@ -230,7 +230,7 @@ fn with_late_sound(from: f64) -> (Option<Codec>, bool, Option<String>) {
 #[test]
 fn wrapped_sound_is_given_as_plain() {
     let did = Arc::new(Mutex::new(Vec::new()));
-    let session = open(serve("h264-latm"), &did, None);
+    let session = open(serve("h264-latm"), &did, Vec::new());
     wait("the sound", || times(&did.lock().unwrap(), Kind::Audio).len() > 50);
     session.close().wait();
     let did = did.lock().unwrap();
@@ -260,9 +260,9 @@ fn sound_that_comes_later_still_is_told() {
 fn quick_changes_never_touch_the_decoder() {
     let did = Arc::new(Mutex::new(Vec::new()));
     let address = serve("h264-720p-aac");
-    let mut closing = None;
+    let mut closing = Vec::new();
     for _ in 0..10 {
-        closing = Some(open("http://127.0.0.1:9/nothing.ts".into(), &did, closing).close());
+        closing = vec![open("http://127.0.0.1:9/nothing.ts".into(), &did, closing).close()];
     }
     let last = open(address, &did, closing);
     wait("the last channel", || times(&did.lock().unwrap(), Kind::Video).len() > 5);
@@ -274,7 +274,7 @@ fn quick_changes_never_touch_the_decoder() {
 #[test]
 fn a_dead_channel_says_why() {
     let did = Arc::new(Mutex::new(Vec::new()));
-    let session = open("http://127.0.0.1:9/user/pass/1.ts".into(), &did, None);
+    let session = open("http://127.0.0.1:9/user/pass/1.ts".into(), &did, Vec::new());
     let mut failed = None;
     wait("the failure", || {
         while let Some(told) = session.next() {
@@ -330,7 +330,7 @@ fn sound_that_stops_a_channel_starting_is_told() {
     let sound: Vec<&[u8]> = mpeg.chunks(188).filter(is_sound).collect();
     let data = pictures.chunks(188).filter(|p| !is_sound(p)).enumerate();
     let data = data.flat_map(|(i, p)| [p, sound[i % sound.len()]].concat()).collect();
-    let session = Session::open(Source::new(serve_data(data)), Wanted::Usual, || Ok(Box::new(Silent)), None);
+    let session = Session::open(Source::new(serve_data(data)), Wanted::Usual, || Ok(Box::new(Silent)), Vec::new());
     let (mut kind, mut stuck) = (None, false);
     wait("it to be told", || {
         while let Some(told) = session.next() {
@@ -351,7 +351,7 @@ fn a_channel_can_be_played_without_its_sound() {
     let did = Arc::new(Mutex::new(Vec::new()));
     let pretend = did.clone();
     let decoder = move || Ok(Box::new(Pretend { did: pretend, events: None, offers: 0 }) as Box<dyn Decoder>);
-    let session = Session::open(Source::new(serve("h264-720p-aac")), Wanted::Nothing, decoder, None);
+    let session = Session::open(Source::new(serve("h264-720p-aac")), Wanted::Nothing, decoder, Vec::new());
     wait("the pictures", || times(&did.lock().unwrap(), Kind::Video).len() == 19);
     session.close().wait();
     let did = did.lock().unwrap();
@@ -374,7 +374,7 @@ fn a_provider_that_sends_a_long_backlog_doesnt_fill_the_memory() {
             *count.lock().unwrap() += data.len();
         }
     });
-    let session = Session::open(Source::new(address), Wanted::Usual, || Ok(Box::new(Stuck)), None);
+    let session = Session::open(Source::new(address), Wanted::Usual, || Ok(Box::new(Stuck)), Vec::new());
     let mut last = 0;
     wait("the server to be held back", || {
         std::thread::sleep(Duration::from_millis(300));
@@ -404,7 +404,7 @@ fn a_stream_that_drops_carries_on_where_it_was() {
         }
     });
     let did = Arc::new(Mutex::new(Vec::new()));
-    let session = open(address, &did, None);
+    let session = open(address, &did, Vec::new());
     let mut news = Vec::new();
     wait("the pictures", || {
         news.extend(std::iter::from_fn(|| session.next()).map(|told| told.news));

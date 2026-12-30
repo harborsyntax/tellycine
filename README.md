@@ -68,7 +68,7 @@ Tellycine is a player only. It doesn't provide any channels or content; you add 
 - **Quick to change channel:** the banner appears at once and the picture in about a second, played by the TV's own decoder in up to 4K HDR.
 - **Quick to browse:** a grid guide with the picture still playing in the corner, and a channel list over it, that keep up with thousands of channels.
 
-It's for Live TV so far, with a TV guide, favourites, several playlists (M3U and Xtream Codes) and adding them from your phone with a QR code.
+It's for Live TV so far, with a TV guide, favourites, two channels at once in multi-view, several playlists (M3U and Xtream Codes) and adding them from your phone with a QR code.
 
 **[Download it](https://github.com/harborsyntax/tellycine/releases?q=webos)** · **[Installing and using it](webos/README.md)**
 
@@ -100,3 +100,7 @@ Requires JDK 17 and the Android SDK. See [Development](docs/Development.md) for 
 Movie and series details, when you turn them on, come from [TMDB](https://www.themoviedb.org). This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 Dolby Digital, DTS and MPEG sound is played with [FFmpeg](https://ffmpeg.org), licensed under the [GNU LGPL 2.1](https://github.com/FFmpeg/FFmpeg/blob/n6.0.1/COPYING.LGPLv2.1) or later, through Media3's FFmpeg extension (Apache License 2.0). See [`ffmpeg`](ffmpeg/README.md) for its source and how it's built.
+
+## Licence
+
+Tellycine is under the [MIT License](LICENSE). The exception is [`ffmpeg`](ffmpeg/README.md#licences), which holds other projects' work under their own licences: Media3's extension ([Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)) and FFmpeg (LGPL 2.1 or later).

@@ -1,8 +1,10 @@
 //! Playing a channel with LG's own player, for HLS, which our reader doesn't do yet.
 
+use crate::decoder::{LOUDEST, Share};
 use platform::tv_player::TvPlayer;
 use player::{Closing, Format, News, Tell};
 use serde_json::Value;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use stream::http::Closer;
 use stream::ts::Codec;
@@ -16,23 +18,22 @@ pub fn play(
     address: &str,
     app: &str,
     window: &str,
-    after: Option<Closing>,
+    share: &Share,
+    after: &[Closing],
     closer: &Closer,
     tell: &Tell,
 ) -> Result<(), String> {
-    if let Some(after) = after {
-        after.wait();
-    }
+    after.iter().for_each(Closing::wait);
     if closer.is_closed() {
         return Ok(());
     }
     let mut player = TvPlayer::new(app)?;
-    player.load(address, window)?;
+    player.load(address, window, share.output.name())?;
     // Until it has a name there's no closing it, so this waits even if it's no longer wanted.
     let media = answer(&player, "load")?;
     let media = media["mediaId"].as_str().ok_or_else(|| format!("the TV's player said {media}"))?;
     player.opened(media)?;
-    let result = follow(&player, closer, tell);
+    let result = follow(&player, share, closer, tell);
     if player.unload() {
         let _ = answer(&player, "unload");
     }
@@ -49,9 +50,15 @@ fn answer(player: &TvPlayer, to: &str) -> Result<Value, String> {
     Err("the TV's player didn't answer".into())
 }
 
-fn follow(player: &TvPlayer, closer: &Closer, tell: &Tell) -> Result<(), String> {
+fn follow(player: &TvPlayer, share: &Share, closer: &Closer, tell: &Tell) -> Result<(), String> {
     let mut seen: Vec<String> = Vec::new();
+    let mut volume = LOUDEST;
     while !closer.is_closed() {
+        let wanted = share.volume.load(Ordering::Relaxed);
+        if wanted != volume {
+            volume = wanted;
+            player.set_volume(volume)?;
+        }
         let Some(said) = player.next(LOOK) else { continue };
         let Value::Object(events) = &said.what else { continue };
         for (name, value) in events {

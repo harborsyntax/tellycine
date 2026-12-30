@@ -10,7 +10,10 @@ mod languages;
 mod lg;
 mod library;
 mod log;
+mod logos;
 mod look;
+mod multi;
+mod multi_view;
 mod nerds;
 mod phone_page;
 mod settings;
@@ -19,13 +22,18 @@ mod times;
 mod tour;
 mod tuner;
 mod views;
+mod voice;
 mod zap;
 
 use banner::{Banner, Now, Screen};
 use browse::{Browse, Did, View, World};
 use channels::{Arranged, Channels, List, Mark, by_name};
+use decoder::{LOUDEST, Output};
 use guide::Guide;
 use library::{Library, Update};
+use logos::Logos;
+use multi::{Layout, Multi};
+use multi_view::MultiShown;
 use nerds::Nerds;
 use phone_page::PhonePage;
 use platform::keys::Key;
@@ -39,9 +47,9 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use tour::{Do, Tour};
-use tuner::{Change, Tuner, WHOLE};
+use tuner::{Area, Change, Tuner, WHOLE};
 use ui::{Canvas, Fonts};
-use views::{MINI, Shown};
+use views::{MINI, Picture, Shown};
 use zap::{Action, Zap};
 
 const ID: &str = "app.tellycine.webos";
@@ -54,6 +62,8 @@ const IN_FRONT: u32 = 262;
 /// How long to sleep between looks when nothing's happening, and while a channel's opening.
 const IDLE: Duration = Duration::from_millis(250);
 const BUSY: Duration = Duration::from_millis(10);
+/// The same while there are logos to come, which can take a while.
+const SOON: Duration = Duration::from_millis(60);
 /// Playlists aren't refreshed until the first picture's up, or this long after opening.
 const REFRESH: Duration = Duration::from_secs(8);
 /// How often to see whether a playlist or guide is due, and how soon after one couldn't be read.
@@ -78,7 +88,10 @@ const LIST: &str = "last list";
 const SORTING: &str = "sorting";
 const NERDS: &str = "stats for nerds";
 const WITH_TV: &str = "start with the TV";
+const LOGOS: &str = "logos";
+const LAYOUT: &str = "multi-view layout";
 const ON: &str = "on";
+const OFF: &str = "off";
 
 fn main() -> ExitCode {
     let started = Instant::now();
@@ -121,7 +134,7 @@ fn run(started: Instant) -> Result<(), String> {
     let mut channels = Channels::new(lineup, favourites.collect());
     let window = Window::open("Tellycine", SIZE.0, SIZE.1)?;
     log!("window open");
-    let tuner = Tuner::new(&window, ID);
+    let tuner = Tuner::new(&window, ID, Output::Alone);
     let canvas = Canvas::new(&window.gl, Fonts::load()?)?;
     let tour = if asked("guide tour") {
         Some(Tour::guide(started))
@@ -134,9 +147,15 @@ fn run(started: Instant) -> Result<(), String> {
         window,
         canvas,
         tuner,
+        second: None,
+        closing: Vec::new(),
+        multi: None,
+        layout: Layout::read(&setting(LAYOUT).unwrap_or_default()),
+        picking: None,
         zap: Zap::new(channels, started),
         browse: Browse::new(started),
         guide: Guide::open(&library.file),
+        logos: Logos::open(&library.file.with_file_name("logos.db"), setting(LOGOS).as_deref() != Some(OFF)),
         settings: None,
         facts: Facts { with_tv: setting(WITH_TV).as_deref() == Some(ON), ..Facts::default() },
         phone: None,
@@ -147,7 +166,6 @@ fn run(started: Instant) -> Result<(), String> {
         sounds: sounds.into_iter().map(|(playlist, id, sound)| ((playlist, id), sound)).collect(),
         nerds: (setting(NERDS).as_deref() == Some(ON)).then(Nerds::default),
         days: library.days,
-        small: false,
         frames: Frames::default(),
         away: false,
         refreshed: None,
@@ -163,7 +181,10 @@ fn run(started: Instant) -> Result<(), String> {
         app.open_settings(Page::Phone, &library);
     }
     let result = app.watch(&mut library, started);
-    app.tuner.finish(&app.window);
+    let App { window, mut tuner, second, closing, .. } = app;
+    // Both at once, and then each is waited for.
+    tuner.stop();
+    closing.into_iter().chain(second).chain([tuner]).for_each(|tuner| tuner.finish(&window));
     result
 }
 
@@ -213,13 +234,36 @@ impl Frames {
     }
 }
 
+/// What a channel's being picked for in the guide.
+#[derive(Clone, Copy, PartialEq)]
+enum Picking {
+    /// To go beside what's playing.
+    Beside,
+    /// To go in the place of one in multi-view.
+    Instead(usize),
+}
+
+/// Part of the layout, as part of the window.
+fn part([x, y, w, h]: [f32; 4]) -> Area {
+    let (across, down) = (SIZE.0 as f32, SIZE.1 as f32);
+    [x / across, y / down, w / across, h / down]
+}
+
 struct App {
     window: Window,
     canvas: Canvas,
     tuner: Tuner,
+    /// For multi-view's other channel, once there's been one, and those that are done with.
+    second: Option<Tuner>,
+    closing: Vec<Tuner>,
+    multi: Option<Multi>,
+    /// The layout it had last.
+    layout: Layout,
+    picking: Option<Picking>,
     zap: Zap,
     browse: Browse,
     guide: Guide,
+    logos: Logos,
     /// The settings, over whatever else is open, and what they show.
     settings: Option<Settings>,
     facts: Facts,
@@ -239,8 +283,6 @@ struct App {
     nerds: Option<Nerds>,
     /// How many days of the guide there are.
     days: i64,
-    /// The picture's in the guide's corner.
-    small: bool,
     frames: Frames,
     /// In the background.
     away: bool,
@@ -265,15 +307,20 @@ impl App {
             Some(Action::Open) => {
                 let Some(channel) = self.zap.current() else { return true };
                 log!("channel {}: {}", self.zap.number().unwrap_or(0), channel.name);
-                library.remember(LAST, Mark::of(channel).write());
-                library.remember(LIST, self.zap.channels.write(self.zap.list()));
-                if let Some(previous) = self.zap.previous() {
-                    library.remember(PREVIOUS, previous.write());
-                }
+                self.remember_channel(library);
                 self.tune();
             }
         }
         true
+    }
+
+    fn remember_channel(&self, library: &Library) {
+        let Some(channel) = self.zap.current() else { return };
+        library.remember(LAST, Mark::of(channel).write());
+        library.remember(LIST, self.zap.channels.write(self.zap.list()));
+        if let Some(previous) = self.zap.previous() {
+            library.remember(PREVIOUS, previous.write());
+        }
     }
 
     /// Opens the current channel, with the sound track that's been chosen for it.
@@ -283,28 +330,217 @@ impl App {
         self.tuner.open(&channel.source, chosen);
     }
 
+    // Multi-view.
+
+    fn second(&mut self) -> &mut Tuner {
+        self.second.get_or_insert_with(|| Tuner::new(&self.window, ID, Output::Sub))
+    }
+
+    fn tuner_on(&self, output: Output) -> Option<&Tuner> {
+        if output == Output::Sub { self.second.as_ref() } else { Some(&self.tuner) }
+    }
+
+    /// Opens the channel that multi-view has on one of the TV's outputs, once whatever was on either has
+    /// let go of the TV's decoders.
+    fn tune_in(&mut self, output: Output) {
+        let Some(tile) = self.multi.iter().flat_map(|multi| &multi.tiles).find(|tile| tile.output == output) else {
+            return;
+        };
+        let channel = &tile.channel;
+        log!("multi-view, {output:?}: {}", channel.name);
+        let chosen = self.sounds.get(&(channel.playlist, channel.id.clone())).cloned();
+        let source = channel.source.clone();
+        self.hear();
+        let others = if output == Output::Sub {
+            self.tuner.closing().to_vec()
+        } else {
+            self.second.iter().flat_map(Tuner::closing).cloned().collect()
+        };
+        let tuner = if output == Output::Sub { self.second() } else { &mut self.tuner };
+        tuner.set_output(output);
+        tuner.wait_for(&others);
+        tuner.open(&source, chosen);
+    }
+
+    /// Has each channel be as loud as it's meant to be.
+    fn hear(&mut self) {
+        let volumes: Vec<_> = self.multi.iter().flat_map(Multi::volumes).collect();
+        for (output, volume) in volumes {
+            let tuner = if output == Output::Sub { self.second() } else { &mut self.tuner };
+            tuner.set_volume(volume);
+        }
+    }
+
+    /// Opens the guide to pick a channel for multi-view.
+    fn start_picking(&mut self, picking: Picking) {
+        self.picking = Some(picking);
+        if self.browse.view != Some(View::Guide) {
+            let list = self.zap.list();
+            self.browsing(|browse, w| browse.open(View::Guide, list, w));
+        }
+    }
+
+    /// A channel's been picked for multi-view, which starts it if it isn't on yet.
+    fn pick(&mut self, at: usize) {
+        let now = Instant::now();
+        let (Some(picked), Some(current)) = (self.zap.channels.get(at).cloned(), self.zap.current().cloned()) else {
+            return;
+        };
+        let instead = match self.picking {
+            Some(Picking::Instead(which)) => Some(which),
+            _ => None,
+        };
+        let playing = match &self.multi {
+            Some(multi) => {
+                let others = multi.tiles.iter().enumerate().filter(|(i, _)| Some(*i) != instead);
+                others.map(|(_, tile)| &tile.channel).collect()
+            }
+            None => vec![&current],
+        };
+        if let Some(why) = multi::refusal(&playing, &picked, self.zap.channels.connections(picked.playlist)) {
+            return self.zap.say(why, now);
+        }
+        let starting = self.multi.is_none();
+        let multi = self.multi.get_or_insert_with(|| Multi::new(current, self.layout, now));
+        let output = match instead {
+            Some(which) => multi.change(which, picked, now),
+            None => Some(multi.add(picked, now)),
+        };
+        self.browsing(|browse, _| browse.close());
+        if starting {
+            // Opened again, as the TV sets nearly everything aside for one that's on its own.
+            self.tune_in(Output::Main);
+        }
+        if let Some(output) = output {
+            self.tune_in(output);
+        }
+    }
+
+    fn multi_key(&mut self, key: Key, repeat: bool, library: &Library) {
+        let stopped = self.stopped();
+        let Some(multi) = &mut self.multi else { return };
+        let did = multi.key(key, repeat, stopped, Instant::now());
+        self.hear();
+        match did {
+            None => {}
+            Some(multi::Did::Add) => self.start_picking(Picking::Beside),
+            Some(multi::Did::Change(which)) => self.start_picking(Picking::Instead(which)),
+            Some(multi::Did::Again(which)) => {
+                if let Some(output) = self.multi.as_ref().and_then(|multi| multi.tiles.get(which)).map(|t| t.output) {
+                    self.tune_in(output);
+                }
+            }
+            Some(multi::Did::Remove(which)) => match self.multi.as_mut().and_then(|multi| multi.remove(which)) {
+                Some(Output::Sub) => self.second().stop(),
+                Some(_) => self.tuner.stop(),
+                None => {}
+            },
+            Some(multi::Did::Leave(which)) => self.leave_multi(which, library),
+            Some(multi::Did::Layout) => {
+                self.layout = self.multi.as_ref().map(|multi| multi.layout).unwrap_or_default();
+                library.remember(LAYOUT, self.layout.write().into());
+            }
+        }
+        self.hear();
+    }
+
+    /// Whether the highlighted channel in multi-view has given up playing.
+    fn stopped(&self) -> bool {
+        let tile = self.multi.as_ref().and_then(|multi| multi.tiles.get(multi.at));
+        tile.and_then(|tile| self.tuner_on(tile.output)).is_some_and(Tuner::given_up)
+    }
+
+    /// Goes on with just one of the channels.
+    fn leave_multi(&mut self, which: usize, library: &Library) {
+        let now = Instant::now();
+        let Some(mut multi) = self.multi.take() else { return };
+        self.picking = None;
+        let tile = multi.tiles.swap_remove(which.min(multi.tiles.len() - 1));
+        log!("leaving multi-view for {}", tile.channel.name);
+        if let Some(mut second) = self.second.take() {
+            second.stop();
+            self.tuner.wait_for(second.closing());
+            self.closing.push(second);
+        }
+        let goes_on = tile.output == Output::Main && self.tuner.goes_on();
+        self.tuner.set_output(Output::Alone);
+        self.tuner.set_volume(LOUDEST);
+        let at = self.zap.channels.find(&Mark::of(&tile.channel));
+        if let Some(at) = at {
+            self.zap.watch(at, self.zap.list(), now);
+            self.remember_channel(library);
+        }
+        if goes_on && at.is_some() {
+            self.zap.picture(now);
+        } else {
+            self.tune();
+        }
+    }
+
+    /// The pictures there are, and which part of the layout each is in.
+    fn pictures(&self) -> Vec<(Output, [f32; 4])> {
+        let guide = self.browse.view == Some(View::Guide);
+        match &self.multi {
+            None if guide => vec![(Output::Alone, MINI)],
+            None => vec![(Output::Alone, multi::SCREEN)],
+            Some(multi) => {
+                // All of them fit in the guide's corner.
+                let small = || Layout::Grid.cells(multi.tiles.len(), MINI, 0.0);
+                let cells = if guide { small() } else { multi.cells() };
+                multi.tiles.iter().map(|tile| tile.output).zip(cells).collect()
+            }
+        }
+    }
+
+    /// Puts the pictures where they go: those that get bigger, or the rest.
+    fn place(&mut self, bigger: bool) {
+        for (output, area) in self.pictures() {
+            let area = if area == multi::SCREEN { WHOLE } else { part(area) };
+            let tuner = if output == Output::Sub { self.second.as_mut() } else { Some(&mut self.tuner) };
+            if let Some(tuner) = tuner.filter(|tuner| (area[2] > tuner.area()[2]) == bigger) {
+                tuner.set_area(&self.window, area);
+            }
+        }
+    }
+
     /// What there is to know for the channel list and guide.
     fn world(&self, now: Instant) -> World<'_> {
         let (sounds, sound) = self.tuner.sounds();
+        // The one that's being replaced, or the first.
+        let tile = self.multi.as_ref().and_then(|multi| match self.picking {
+            Some(Picking::Instead(which)) => multi.tiles.get(which),
+            _ => multi.tiles.first(),
+        });
+        let watching = match tile {
+            Some(tile) => self.zap.channels.find(&Mark::of(&tile.channel)),
+            None => self.zap.at(),
+        };
         World {
             channels: &self.zap.channels,
             guide: &self.guide,
+            logos: &self.logos,
             time: device::now(),
             now,
-            watching: self.zap.at(),
+            watching,
             sounds,
             sound,
             nerds: self.nerds.is_some(),
             days: self.days,
+            picking: self.picking.is_some(),
         }
     }
 
     /// Has the channel list or guide do something.
     fn browsing<R>(&mut self, what: impl FnOnce(&mut Browse, World) -> R) -> R {
+        let was_open = self.browse.is_open();
         let mut browse = std::mem::replace(&mut self.browse, Browse::new(Instant::now()));
         let done = what(&mut browse, self.world(Instant::now()));
         self.browse = browse;
         self.zap.browsing = self.browse.is_open();
+        if was_open && !self.browse.is_open() {
+            self.picking = None;
+            self.multi.iter_mut().for_each(|multi| multi.touch(Instant::now()));
+        }
         done
     }
 
@@ -317,9 +553,26 @@ impl App {
                 self.keep(list, library);
                 true
             }
+            Some(Did::Back) if self.picking.is_some() => {
+                self.browsing(|browse, _| browse.close());
+                true
+            }
             Some(Did::Back) => {
                 let action = self.zap.leave(false, now);
                 self.act(action, library)
+            }
+            Some(Did::Multi(at)) => {
+                // With the channel that's on, it's the other one that's still to be picked.
+                if self.zap.at() == Some(at) {
+                    self.start_picking(Picking::Beside)
+                } else {
+                    self.pick(at)
+                }
+                true
+            }
+            Some(Did::Watch(at, _)) if self.picking.is_some() => {
+                self.pick(at);
+                true
             }
             Some(Did::Watch(at, list)) => {
                 let action = self.zap.watch(at, list, now);
@@ -378,7 +631,7 @@ impl App {
 
     fn show_nerds(&mut self, on: bool, library: &Library) {
         self.nerds = on.then(Nerds::default);
-        library.remember(NERDS, if on { ON } else { "off" }.into());
+        library.remember(NERDS, if on { ON } else { OFF }.into());
     }
 
     // The settings.
@@ -410,6 +663,7 @@ impl App {
             days: library.days,
             nerds: self.nerds.is_some(),
             time: device::now(),
+            logos: self.logos.on,
             with_tv: self.facts.with_tv,
         };
         settings.changed(&self.facts);
@@ -427,6 +681,10 @@ impl App {
         match asked {
             Asked::Closed => return self.close_settings(library),
             Asked::Days(days) => library.set_days(days),
+            Asked::Logos(on) => {
+                self.logos.on = on;
+                library.remember(LOGOS, if on { ON } else { OFF }.into());
+            }
             Asked::WithTv(on) => self.asking = Some((on, startup::set(ID, "Tellycine", on))),
             Asked::Nerds(on) => self.show_nerds(on, library),
             Asked::Show(playlist, which, on) => {
@@ -456,7 +714,7 @@ impl App {
             match answer {
                 Ok(()) => {
                     self.facts.with_tv = *on;
-                    library.remember(WITH_TV, if *on { ON } else { "off" }.into());
+                    library.remember(WITH_TV, if *on { ON } else { OFF }.into());
                 }
                 Err(_) => self.zap.say("The TV didn't allow that", now),
             }
@@ -515,6 +773,11 @@ impl App {
         if open {
             return true;
         }
+        if self.multi.is_some() {
+            // The first closes a channel's options, if they're open.
+            self.multi_key(Key::Back, false, library);
+            return true;
+        }
         let action = self.zap.leave(true, Instant::now());
         self.act(action, library)
     }
@@ -530,6 +793,10 @@ impl App {
             if !repeat {
                 self.open_settings(if library.has_playlists() { Page::Main } else { Page::Phone }, library);
             }
+            return true;
+        }
+        if self.multi.is_some() && !self.browse.is_open() {
+            self.multi_key(key, repeat, library);
             return true;
         }
         let number = matches!(key, Key::Digit(_));
@@ -577,6 +844,10 @@ impl App {
         if let Some(settings) = &mut self.settings {
             return settings_view::point(settings, x, y, &self.facts, Instant::now());
         }
+        if !self.browse.is_open() {
+            let stopped = self.stopped();
+            return multi_view::point(self.multi.as_mut()?, x, y, stopped, Instant::now());
+        }
         self.browsing(|browse, w| views::point(browse, x, y, w))
     }
 
@@ -599,10 +870,27 @@ impl App {
             let notice = settings.is_none().then(|| (notice.0.into(), notice.1));
             return Screen { notice, settings, message, ..Screen::default() };
         }
-        let trouble = self.tuner.trouble(now);
         let world = self.world(now);
         let time = world.time;
-        let browse = Shown::of(&self.browse, world, trouble.clone());
+        let trouble = |output| self.tuner_on(output).and_then(|tuner| tuner.trouble(now));
+        let pictures = self.pictures().into_iter().map(|(on, area)| Picture { area, trouble: trouble(on) }).collect();
+        let name = |tile: &multi::Tile| tile.channel.name.clone();
+        let hint = self.picking.and_then(|picking| match (picking, &self.multi) {
+            (Picking::Instead(which), Some(multi)) => {
+                Some(format!("OK shows it instead of {}", name(multi.tiles.get(which)?)))
+            }
+            (_, Some(multi)) => Some(format!("OK shows it with {}", name(multi.tiles.first()?))),
+            (_, None) => Some(format!("OK shows it with {}", self.zap.current()?.name)),
+        });
+        let browse = Shown::of(&self.browse, world, pictures, hint);
+        let typed = self.zap.typed().map(|(typed, name)| (typed.to_owned(), name.map(str::to_owned)));
+        if let Some(multi) = &self.multi {
+            let given_up = |output| self.tuner_on(output).is_some_and(Tuner::given_up);
+            let troubles: Vec<_> = multi.tiles.iter().map(|t| (trouble(t.output), given_up(t.output))).collect();
+            let multi = (!self.browse.is_open()).then(|| MultiShown::of(multi, &troubles, now));
+            return Screen { browse, multi, typed, message, ..Screen::default() };
+        }
+        let trouble = trouble(Output::Alone);
         let open = self.browse.is_open() || settings.is_some();
         let opacity = if open { 0.0 } else { self.zap.opacity(now) };
         let banner = self.zap.current().filter(|_| opacity > 0.0).map(|channel| {
@@ -629,8 +917,9 @@ impl App {
         });
         Screen {
             browse,
+            multi: None,
             banner,
-            typed: self.zap.typed().map(|(typed, name)| (typed.to_owned(), name.map(str::to_owned))),
+            typed,
             message,
             notice: None,
             settings,
@@ -639,11 +928,8 @@ impl App {
     }
 
     fn draw(&mut self, screen: &Screen) {
-        let small = self.browse.view == Some(View::Guide);
-        if self.small && !small {
-            // It's under the guide until this is drawn.
-            self.tuner.set_area(&self.window, WHOLE);
-        }
+        // They're under whatever's on the screen until this is drawn, and the rest are after.
+        self.place(true);
         // A second time only if it needed more letters than there was room for.
         for _ in 0..2 {
             self.canvas.start(self.window.size());
@@ -653,12 +939,7 @@ impl App {
             }
         }
         self.window.swap();
-        if !self.small && small {
-            let [x, y, w, h] = MINI;
-            let (across, down) = (SIZE.0 as f32, SIZE.1 as f32);
-            self.tuner.set_area(&self.window, [x / across, y / down, w / across, h / down]);
-        }
-        self.small = small;
+        self.place(false);
         if let Some(pressed) = self.pressed.take() {
             log!("  on screen {:.1} ms after the key", pressed.elapsed().as_secs_f64() * 1000.0);
         }
@@ -676,7 +957,23 @@ impl App {
         let channels = &self.zap.channels;
         let shown = if self.browse.view.is_some() { self.browse.wants() } else { Vec::new() };
         let shown = shown.into_iter().filter_map(|at| channels.get(at));
+        self.logos.want(shown.clone().filter_map(|channel| channel.logo.as_ref()));
         self.guide.want(shown.chain(self.zap.current()).chain(self.zap.neighbours(NEAR)));
+    }
+
+    /// Channels in multi-view may have new addresses.
+    fn renew_multi(&mut self) {
+        for tile in self.multi.iter_mut().flat_map(|multi| &mut multi.tiles) {
+            let channels = &self.zap.channels;
+            let Some(channel) = channels.find(&Mark::of(&tile.channel)).and_then(|at| channels.get(at)) else {
+                continue;
+            };
+            tile.channel = channel.clone();
+            let tuner = if tile.output == Output::Sub { self.second.as_mut() } else { Some(&mut self.tuner) };
+            if let Some(tuner) = tuner {
+                tuner.renew(&channel.source);
+            }
+        }
     }
 
     /// Looks for playlists and guides that are due, once it won't slow the first channel down.
@@ -691,7 +988,9 @@ impl App {
                         self.zap.forget();
                         self.tuner.stop();
                     }
+                    self.renew_multi();
                     match self.zap.current() {
+                        Some(_) if self.multi.is_some() => {}
                         Some(channel) => self.tuner.renew(&channel.source),
                         None => {
                             let action = self.zap.begin(None, now);
@@ -717,7 +1016,8 @@ impl App {
         if changed {
             self.settings_changed(library);
         }
-        library.playing.store(self.tuner.on(), Ordering::Relaxed);
+        let on = self.tuner.on() || self.second.as_ref().is_some_and(Tuner::on);
+        library.playing.store(on, Ordering::Relaxed);
         let look = if library.failed() { LOOK_AGAIN } else { LOOK };
         let due = match self.refreshed {
             Some(last) => now - last > look || (self.zap.current().is_none() && now - last > Duration::from_secs(60)),
@@ -747,6 +1047,10 @@ impl App {
                 log!("cutting the connection");
                 self.tuner.cut();
             }
+            Some(Do::Logos(on)) => {
+                log!("logos: {on}");
+                self.logos.on = on;
+            }
             None => {}
         }
         if tour.over() {
@@ -764,10 +1068,19 @@ impl App {
         loop {
             let now = Instant::now();
             match self.tuner.update(&self.window, now) {
+                // Multi-view says how each is doing itself.
+                _ if self.multi.is_some() => {}
                 Some(Change::Picture) => self.zap.picture(now),
                 Some(Change::Trouble) => self.zap.trouble(now),
                 None => {}
             }
+            if let Some(second) = &mut self.second {
+                second.update(&self.window, now);
+            }
+            while let Some(over) = self.closing.iter().position(Tuner::is_over) {
+                self.closing.swap_remove(over).finish(&self.window);
+            }
+            self.multi.iter_mut().for_each(|multi| multi.tick(now));
             self.refresh(library, started, now);
             self.tend_settings(library, now);
             if let Some(nerds) = &mut self.nerds {
@@ -817,13 +1130,20 @@ impl App {
             }
 
             let fading = shown.as_ref().and_then(|s| s.banner.as_ref()).is_some_and(|b| b.opacity < 1.0);
-            let moving = fading || self.browse.moving();
+            let faded = shown.as_ref().and_then(|s| s.multi.as_ref()).map_or(0.0, |multi| multi.opacity);
+            let moving = fading || self.browse.moving() || (0.01..0.99).contains(&faded);
             let getting = self.zap.current().is_none() && library.busy();
-            let busy = self.tuner.busy() || getting || self.tour.is_some() || self.guide.waiting();
-            let longest = if busy { BUSY } else { IDLE };
+            let other = self.second.as_ref().is_some_and(Tuner::busy) || !self.closing.is_empty();
+            let busy = self.tuner.busy() || other || getting || self.tour.is_some() || self.guide.waiting();
+            let longest = match self.logos.waiting() {
+                _ if busy => BUSY,
+                true => SOON,
+                false => IDLE,
+            };
             let nerds = self.nerds.as_ref().and_then(Nerds::wakes);
             let back = self.back.map(|since| since + HOLD);
-            let wakes = [self.zap.wakes(), self.browse.wakes(), nerds, back].into_iter().flatten().min();
+            let multi = self.multi.as_ref().and_then(|multi| multi.wakes(now));
+            let wakes = [self.zap.wakes(), self.browse.wakes(), nerds, back, multi].into_iter().flatten().min();
             let until = wakes.map_or(longest, |at| at.saturating_duration_since(Instant::now()));
             // Drawing waits for the screen, so there's no need to while something moves.
             let mut wait = if moving { Duration::ZERO } else { until.clamp(Duration::from_millis(1), longest) };
@@ -862,7 +1182,7 @@ impl App {
                     Event::PointerButton { button: LEFT_BUTTON, down, x, y } => {
                         self.tour = None;
                         // Anywhere on the picture is as good as OK.
-                        let open = self.browse.is_open() || self.settings.is_some();
+                        let open = self.browse.is_open() || self.settings.is_some() || self.multi.is_some();
                         let key = if open { self.point(x, y) } else { Some(Key::Ok) };
                         let go = match key {
                             // The settings take it when it's pressed, like the rest of the remote.
@@ -881,6 +1201,8 @@ impl App {
                             self.settings_key(if down { Key::Down } else { Key::Up }, true, library);
                         } else if self.browse.is_open() {
                             self.browsing(|browse, w| browse.wheel(down, w));
+                        } else if self.multi.is_some() {
+                            self.multi_key(if down { Key::Down } else { Key::Up }, true, library);
                         } else if !self.key(if down { Key::Down } else { Key::Up }, false, library) {
                             return Ok(());
                         }
@@ -891,6 +1213,7 @@ impl App {
                             size = self.window.size();
                             log!("window: now {}x{}", size.0, size.1);
                             self.tuner.place(&self.window);
+                            self.second.iter().for_each(|second| second.place(&self.window));
                         }
                     }
                     Event::Lifecycle(IN_BACKGROUND) => {
@@ -899,12 +1222,16 @@ impl App {
                         self.browsing(|browse, _| browse.close());
                         self.close_settings(library);
                         self.tuner.stop();
+                        self.second.iter_mut().for_each(Tuner::stop);
                     }
                     Event::Lifecycle(IN_FRONT) => {
                         log!("in front");
                         shown = None;
                         if std::mem::take(&mut self.away) {
-                            self.tune();
+                            match self.multi.as_ref().map(|multi| multi.volumes().map(|(output, _)| output).collect()) {
+                                Some(outputs) => Vec::into_iter(outputs).for_each(|output| self.tune_in(output)),
+                                None => self.tune(),
+                            }
                         }
                         self.zap.trouble(Instant::now());
                         self.refreshed = None;

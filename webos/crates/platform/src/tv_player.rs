@@ -39,14 +39,14 @@ impl TvPlayer {
         }
     }
 
-    /// Asks for an address, to be shown in a video window that's already open. The answer to "load"
-    /// carries the name to give `opened`.
-    pub fn load(&self, address: &str, window: &str) -> Result<(), String> {
-        let payload = json!({
-            "uri": address,
-            "type": "media",
-            "payload": { "option": { "appId": self.app, "windowId": window } },
-        });
+    /// Asks for an address, to be shown in a video window that's already open, on one of the TV's video
+    /// outputs if it matters which. The answer to "load" carries the name to give `opened`.
+    pub fn load(&self, address: &str, window: &str, output: Option<&str>) -> Result<(), String> {
+        let mut option = json!({ "appId": self.app, "windowId": window });
+        if let Some(output) = output {
+            option["avSink"] = json!({ "videoSink": { "type": output } });
+        }
+        let payload = json!({ "uri": address, "type": "media", "payload": { "option": option } });
         self.luna.call(&format!("{SERVICE}/load"), &payload.to_string(), self.answer("load"))
     }
 
@@ -56,6 +56,13 @@ impl TvPlayer {
         let events = self.luna.subscribe(&format!("{SERVICE}/subscribe"), &payload, self.answer("event"))?;
         self.media = Some((media.to_owned(), Some(events)));
         self.luna.call(&format!("{SERVICE}/play"), &payload, self.answer("play"))
+    }
+
+    /// How loud the open stream is among whatever else is playing, from 0 to 100.
+    pub fn set_volume(&self, volume: u8) -> Result<(), String> {
+        let Some(media) = self.media() else { return Ok(()) };
+        let payload = json!({ "mediaId": media, "volume": volume }).to_string();
+        self.luna.call(&format!("{SERVICE}/setVolume"), &payload, self.answer("setVolume"))
     }
 
     /// Closes the open stream. False if there isn't one, so nothing will answer.

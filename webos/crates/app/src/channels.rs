@@ -210,6 +210,11 @@ impl Channels {
         (self.lineup.playlists.len() > 1).then_some(&found.1)
     }
 
+    /// How many channels a playlist's provider allows at once, if it says.
+    pub fn connections(&self, playlist: i64) -> Option<i64> {
+        self.lineup.connections.get(&playlist).copied()
+    }
+
     pub fn has_playlist(&self, id: i64) -> bool {
         self.lineup.playlists.iter().any(|(own, _)| *own == id)
     }
@@ -366,6 +371,7 @@ pub mod tests {
             number,
             category: Some(category),
             guide_id: Some(name.into()),
+            logo: None,
             source: stream::http::Source::new(format!("http://h/{name}")),
         }
     }
@@ -384,6 +390,7 @@ pub mod tests {
                 channel(2, "e", Some(1), 3),
                 channel(2, "f", Some(2), 3),
             ],
+            connections: HashMap::new(),
         }
     }
 

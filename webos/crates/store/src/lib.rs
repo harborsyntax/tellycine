@@ -4,6 +4,7 @@
 
 pub mod file;
 pub mod guide;
+pub mod logos;
 pub mod pace;
 pub mod refresh;
 
@@ -11,7 +12,9 @@ use playlists::xtream::Login;
 use refresh::Fetched;
 pub use rusqlite::Result;
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 use stream::http::Source;
 
 /// Added to only at the end: each is run once, in order.
@@ -111,6 +114,8 @@ pub struct Playlist {
     pub refreshed: Option<i64>,
     /// Links to the guides to use: the ones given with it, the provider's own, or both.
     pub guides: Vec<String>,
+    /// How many channels its provider allows at once, if it says.
+    pub connections: Option<i64>,
 }
 
 /// How a playlist's doing.
@@ -135,6 +140,7 @@ impl Playlist {
             login: named.login.clone(),
             refreshed: None,
             guides: named.guides.clone(),
+            connections: None,
         }
     }
 
@@ -164,6 +170,8 @@ pub struct Channel {
     pub category: Option<usize>,
     /// What it's called in its playlist's guide.
     pub guide_id: Option<String>,
+    /// The address of its logo.
+    pub logo: Option<Arc<str>>,
     pub source: Source,
 }
 
@@ -182,6 +190,8 @@ pub struct Lineup {
     pub channels: Vec<Channel>,
     /// How many channels are in categories that aren't shown.
     pub hidden: usize,
+    /// How many channels a playlist's provider allows at once, by the playlist's id, for those that say.
+    pub connections: HashMap<i64, i64>,
 }
 
 pub struct Store(Connection);
@@ -304,7 +314,7 @@ impl Store {
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
         let mut query = self.0.prepare(
             "SELECT id, name, address, username, password, refreshed,
-                 iif(own_guides = '', guides, own_guides || iif(combine, char(10) || guides, ''))
+                 iif(own_guides = '', guides, own_guides || iif(combine, char(10) || guides, '')), connections
              FROM playlists ORDER BY position",
         )?;
         let rows = query.query_map([], |row| {
@@ -315,6 +325,8 @@ impl Store {
                 login: row.get::<_, Option<String>>(3)?.zip(row.get(4)?),
                 refreshed: row.get(5)?,
                 guides: row.get::<_, String>(6)?.lines().map(str::to_owned).collect(),
+                // Some say 0 for as many as you like.
+                connections: row.get::<_, Option<i64>>(7)?.filter(|most| *most > 0),
             })
         })?;
         rows.collect()
@@ -371,7 +383,7 @@ impl Store {
         let mut channels = self.0.prepare(
             "SELECT id, name,
                  iif(EXISTS (SELECT 1 FROM channels WHERE playlist = ?1 AND number IS NOT NULL), number, position + 1),
-                 category, address, user_agent, referrer, guide_id
+                 category, address, user_agent, referrer, guide_id, logo
              FROM channels WHERE playlist = ?1 AND (category IS NULL OR category NOT IN (
                  SELECT position FROM categories JOIN hidden_categories USING (playlist, name) WHERE playlist = ?1
              )) ORDER BY position",
@@ -390,6 +402,7 @@ impl Store {
                     number: row.get(2)?,
                     category: row.get::<_, Option<usize>>(3)?.map(|category| first + category),
                     guide_id: row.get(7)?,
+                    logo: row.get(8)?,
                     source: Source {
                         address: row.get(4)?,
                         user_agent: row.get(5)?,
@@ -404,6 +417,7 @@ impl Store {
             }
             let all: usize = count.query_row([playlist.id], |row| row.get(0))?;
             out.hidden += all - (out.channels.len() - before);
+            out.connections.extend(playlist.connections.map(|most| (playlist.id, most)));
             out.playlists.push((playlist.id, playlist.name));
         }
         Ok(out)

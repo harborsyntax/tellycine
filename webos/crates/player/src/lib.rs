@@ -11,8 +11,7 @@ use sound::{Change, Listener};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::{Arc, Mutex};
-use std::thread::JoinHandle;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 use stream::audio::Sound;
 use stream::http::{Closer, Source};
@@ -163,28 +162,47 @@ impl Count {
 
 pub struct Session {
     closer: Closer,
-    thread: Option<JoinHandle<()>>,
+    closing: Closing,
     news: Receiver<Told>,
     count: Count,
 }
 
-/// A session that's been told to stop, and may still be letting go of the decoder.
-pub struct Closing(JoinHandle<()>);
+/// A session that's been told to stop, and may still be letting go of the decoder. Any number of others
+/// can wait for that.
+#[derive(Clone, Default)]
+pub struct Closing(Arc<(Mutex<bool>, Condvar)>);
 
 impl Closing {
-    pub fn wait(self) {
-        let _ = self.0.join();
+    pub fn wait(&self) {
+        let (over, changed) = &*self.0;
+        let over = over.lock().unwrap_or_else(|e| e.into_inner());
+        let _over = changed.wait_while(over, |over| !*over);
+    }
+
+    pub fn is_over(&self) -> bool {
+        *self.0.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Says that a session's over when its thread ends, however that is.
+struct Over(Closing);
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        let (over, changed) = &*self.0.0;
+        *over.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        changed.notify_all();
     }
 }
 
 impl Session {
-    /// Starts a stream, with the sound that's wanted. `decoder` is made on the session's own thread. If `after` is still closing, connecting doesn't wait for it but decoding
-    /// does.
+    /// Starts a stream, with the sound that's wanted. `decoder` is made on the session's own thread. If
+    /// any of `after` are still closing, connecting doesn't wait for them but decoding does.
     pub fn open(
         source: Source,
         wanted: Wanted,
         decoder: impl FnOnce() -> Result<Box<dyn Decoder>, String> + Send + 'static,
-        after: Option<Closing>,
+        after: Vec<Closing>,
     ) -> Session {
         let count = Count::default();
         let counted = count.clone();
@@ -203,7 +221,10 @@ impl Session {
         let closer = Closer::default();
         let tell = Tell(sender);
         let session = closer.clone();
-        let thread = std::thread::spawn(move || {
+        let closing = Closing::default();
+        let over = Over(closing.clone());
+        std::thread::spawn(move || {
+            let _over = over;
             if let Err(why) = play(&session, &tell)
                 && !session.is_closed()
             {
@@ -211,7 +232,7 @@ impl Session {
             }
             session.close();
         });
-        Session { closer, thread: Some(thread), news, count: Count::default() }
+        Session { closer, closing, news, count: Count::default() }
     }
 
     pub fn stats(&self) -> Stats {
@@ -228,9 +249,9 @@ impl Session {
     }
 
     /// Hangs up at once. The decoder follows on the session's own thread.
-    pub fn close(mut self) -> Closing {
+    pub fn close(self) -> Closing {
         self.closer.close();
-        Closing(self.thread.take().expect("a session is closed once"))
+        self.closing.clone()
     }
 }
 
@@ -534,7 +555,7 @@ fn run(
     source: Source,
     wanted: &Wanted,
     decoder: impl FnOnce() -> Result<Box<dyn Decoder>, String>,
-    after: Option<Closing>,
+    after: Vec<Closing>,
     around: &Around,
 ) -> Result<(), String> {
     let Around { closer, tell, count } = *around;
@@ -545,8 +566,8 @@ fn run(
     let reader = Reader { source, closer, tell: tell.clone(), count, items: sender, waiting: bytes };
     std::thread::spawn(move || reader.run());
 
-    if let Some(after) = after {
-        after.wait();
+    if !after.is_empty() {
+        after.iter().for_each(Closing::wait);
         tell.step("old stream closed");
     }
     let mut decoder = decoder()?;

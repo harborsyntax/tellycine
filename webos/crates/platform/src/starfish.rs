@@ -45,6 +45,7 @@ struct Functions {
     play: unsafe extern "C" fn(*mut c_void) -> bool,
     feed: unsafe extern "C" fn(*mut CppString, *mut c_void, *const c_char),
     hdr: unsafe extern "C" fn(*mut c_void, *const c_char) -> bool,
+    volume: unsafe extern "C" fn(*mut c_void, *const c_char) -> bool,
     unload: unsafe extern "C" fn(*mut c_void) -> bool,
 }
 
@@ -119,6 +120,7 @@ impl Starfish {
                 play: function!(c"_ZN17StarfishMediaAPIs4PlayEv"),
                 feed: function!(c"_ZN17StarfishMediaAPIs4FeedB5cxx11EPKc"),
                 hdr: function!(c"_ZN17StarfishMediaAPIs10setHdrInfoEPKc"),
+                volume: function!(c"_ZN17StarfishMediaAPIs9setVolumeEPKc"),
                 unload: function!(c"_ZN17StarfishMediaAPIs6UnloadEv"),
             };
             let mut object = vec![0u128; OBJECT / size_of::<u128>()].into_boxed_slice();
@@ -157,6 +159,14 @@ impl Starfish {
         let (this, payload) = (self.this(), text(payload));
         // SAFETY: the object is constructed, and the player copies the text.
         unsafe { (self.functions.hdr)(this, payload.as_ptr()) }
+    }
+
+    /// How loud this one is among whatever else is playing, from 0 to 100.
+    pub fn set_volume(&mut self, volume: u8) -> bool {
+        let payload = format!(r#"{{"volume":{volume},"ease":{{"duration":0,"type":"Linear"}}}}"#);
+        let (this, payload) = (self.this(), text(&payload));
+        // SAFETY: the object is constructed, and the player copies the text.
+        unsafe { (self.functions.volume)(this, payload.as_ptr()) }
     }
 
     /// Gives the player one picture or stretch of sound. `kind` is 1 for video and 2 for sound, and

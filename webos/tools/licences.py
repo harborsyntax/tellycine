@@ -67,8 +67,10 @@ terms = "Copyright (c) The Rust Project Contributors\n\n" + terms[terms.index("P
 shared.setdefault(terms, []).append("The Rust standard library")
 
 line = "\n\n" + "-" * 80 + "\n"
+own = (Path(__file__).resolve().parents[2] / "LICENSE").read_text(encoding="utf-8").strip()
 with open(sys.argv[1], "w", encoding="utf-8") as out:
-    out.write("Tellycine for webOS is made with these libraries. Their licences follow.\n\n" + "\n".join(listed))
+    out.write("Tellycine for webOS\n\n" + own + line)
+    out.write("It's made with these libraries. Their licences follow.\n\n" + "\n".join(listed))
     for text, names in shared.items():
         out.write(line + ", ".join(names) + "\n\n" + text)
     out.write("\n")

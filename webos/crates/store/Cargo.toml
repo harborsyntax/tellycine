@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 flate2 = "1"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "webp", "gif"] }
 playlists = { path = "../playlists" }
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache", "fallible_uint"] }
 stream = { path = "../stream" }

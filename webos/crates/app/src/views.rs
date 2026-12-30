@@ -5,8 +5,10 @@ use crate::browse::{Browse, Choice, GUIDE_ROWS, Item, LIST_ROWS, MENU_ROWS, Opti
 use crate::channels::List;
 use crate::guide::{Programme, Schedule};
 use crate::library::crowd;
+use crate::logos::{Badge, Shown as Logo};
 use crate::look::{
-    ACCENT, BACK, CHIP, FAINT, FAINT_ON_LIT, LATER, LEFT, LIT, ON_LIT, ON_NOW, RIGHT, SHADE, SOLID, TEXT, UNKNOWN,
+    ACCENT, BACK, CHIP, FAINT, FAINT_ON_LIT, LATER, LEFT, LIGHT_TILE, LIT, ON_LIT, ON_NOW, RIGHT, SHADE, SOLID, TEXT,
+    TILE, UNKNOWN,
 };
 use crate::times::{MINUTE, clock, day, half_hour, span};
 use platform::keys::Key;
@@ -18,7 +20,7 @@ pub const MINI: [f32; 4] = [1344.0, 48.0, 480.0, 270.0];
 const GUIDE_TOP: f32 = 372.0;
 const GUIDE_PITCH: f32 = 88.0;
 /// Where programmes start, and how many seconds there are to a pixel.
-const LANE: f32 = 528.0;
+const LANE: f32 = 564.0;
 const SECONDS: f32 = WINDOW as f32 / (RIGHT - LANE);
 
 const MENU_WIDTH: f32 = 600.0;
@@ -31,10 +33,15 @@ const LIST_PITCH: f32 = 86.0;
 
 const ITEM_PITCH: f32 = 76.0;
 
+/// A logo's box, which has a little more room than `store::logos::ROOM`.
+const LOGO: (f32, f32) = (84.0, 58.0);
+
 const HEAD: Style = Style::bold(38.0);
 const LARGE: Style = Style::bold(30.0);
 const PLAIN: Style = Style::regular(30.0);
 const SMALL: Style = Style::regular(26.0);
+/// A channel's name on two lines.
+const NAME: Style = Style::bold(25.0);
 const TINY: Style = Style::regular(22.0);
 
 /// What a programme's highlight or gap says when nothing's known.
@@ -50,6 +57,8 @@ struct Row {
     place: f32,
     number: Option<i64>,
     name: String,
+    /// If they're shown.
+    logo: Option<Badge>,
     favourite: bool,
     playing: bool,
     lit: bool,
@@ -77,8 +86,17 @@ struct GuideShown {
     /// Where the highlight is, in time.
     when: i64,
     rows: Vec<(Row, Option<Schedule>)>,
-    /// Said where the picture would be.
-    trouble: Option<String>,
+    pictures: Vec<Picture>,
+    /// What OK does, if it isn't what it usually does.
+    hint: Option<String>,
+}
+
+/// A picture that shows through the guide.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub area: [f32; 4],
+    /// Said where it would be, if something's wrong with it.
+    pub trouble: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -175,8 +193,8 @@ fn line(choice: Choice, list: List, w: World) -> (String, String, bool) {
 }
 
 impl Shown {
-    /// `trouble` is what's wrong with the picture, if anything is.
-    pub fn of(browse: &Browse, w: World, trouble: Option<String>) -> Shown {
+    /// `pictures` are for the guide, and so is `hint`: what OK does there, if it isn't what it usually does.
+    pub fn of(browse: &Browse, w: World, pictures: Vec<Picture>, hint: Option<String>) -> Shown {
         let mut out = Shown::default();
         if !browse.is_open() {
             return out;
@@ -189,6 +207,7 @@ impl Shown {
                 place: i as f32 - browse.top.at,
                 number: w.channels.number(at),
                 name: channel.name.clone(),
+                logo: w.logos.of(&channel.name, channel.logo.as_ref()),
                 favourite: w.channels.is_favourite(at),
                 playing: w.watching == Some(at),
                 lit: i == lit,
@@ -225,7 +244,8 @@ impl Shown {
                     time: w.time - w.time.rem_euclid(5),
                     when: browse.when(w) - browse.when(w).rem_euclid(5),
                     rows: rows.map(|(row, channel)| (row, w.guide.of(channel).cloned())).collect(),
-                    trouble,
+                    pictures,
+                    hint,
                 });
             }
             None => {}
@@ -281,6 +301,20 @@ impl Shown {
     }
 }
 
+/// Draws a channel's logo, or its initials, with its box's corner here.
+fn draw_logo(canvas: &mut Canvas, x: f32, y: f32, badge: &Badge) {
+    let area = [x, y, LOGO.0, LOGO.1];
+    let dark = matches!(badge.logo, Some(Logo { dark: true, .. }));
+    canvas.round(area, 8.0, if dark { LIGHT_TILE } else { TILE });
+    match &badge.logo {
+        Some(logo) => canvas.picture(area, &logo.picture),
+        None => {
+            let width = canvas.width(SMALL, &badge.letters);
+            canvas.text(x + (LOGO.0 - width) / 2.0, y + 38.0, SMALL, FAINT, &badge.letters);
+        }
+    }
+}
+
 impl ListShown {
     fn draw(&self, canvas: &mut Canvas, from: f32) {
         canvas.fill([from, 0.0, LIST_WIDTH, 1080.0], BACK);
@@ -299,7 +333,10 @@ impl ListShown {
             if let Some(number) = row.number {
                 canvas.text(left, y + 36.0, SMALL, faint, &number.to_string());
             }
-            let start = left + 96.0;
+            let start = left + 96.0 + if row.logo.is_some() { LOGO.0 + 18.0 } else { 0.0 };
+            if let Some(logo) = &row.logo {
+                draw_logo(canvas, left + 96.0, y + (LIST_PITCH - 2.0 - LOGO.1) / 2.0, logo);
+            }
             let end = if row.favourite { right - 40.0 } else { right };
             if row.favourite {
                 canvas.heart(right - 26.0, y + 14.0, 26.0, if row.lit { ON_LIT } else { ACCENT });
@@ -351,7 +388,12 @@ impl MenuShown {
 fn option(item: Item, channel: usize, w: World) -> String {
     let sound = |which: Option<usize>| which.and_then(|which| w.sounds.get(which)).map_or("", String::as_str);
     match item {
+        Item::Watch if w.picking => "Show in multi-view".into(),
         Item::Watch => "Watch this channel".into(),
+        Item::Multi => match w.watching.filter(|watching| *watching != channel).and_then(|at| w.channels.get(at)) {
+            Some(watching) => format!("Multi-view with {}", watching.name),
+            None => "Multi-view".into(),
+        },
         Item::Favourite if w.channels.is_favourite(channel) => "Remove from favourites".into(),
         Item::Favourite => "Add to favourites".into(),
         Item::Sounds => format!("Sound: {}", sound(w.sound)),
@@ -405,19 +447,18 @@ impl GuideShown {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        // Around the picture, which shows through.
-        let [x, y, w, h] = MINI;
-        canvas.fill([0.0, 0.0, 1920.0, y], SOLID);
-        canvas.fill([0.0, y, x, h], SOLID);
-        canvas.fill([x + w, y, 1920.0 - x - w, h], SOLID);
-        canvas.fill([0.0, y + h, 1920.0, 1080.0 - y - h], SOLID);
-        if let Some(trouble) = &self.trouble {
-            canvas.fill(MINI, [0.0, 0.0, 0.0, 1.0]);
-            for (i, line) in canvas.wrap(TINY, trouble, w - 60.0, 4).iter().enumerate() {
-                canvas.text(x + 30.0, y + 60.0 + i as f32 * 32.0, TINY, ACCENT, line);
+        // Around the pictures, which show through.
+        let holes: Vec<[f32; 4]> = self.pictures.iter().map(|picture| picture.area).collect();
+        canvas.fill_around(&holes, SOLID);
+        for Picture { area: [x, y, w, h], trouble } in &self.pictures {
+            let Some(trouble) = trouble else { continue };
+            canvas.fill([*x, *y, *w, *h], [0.0, 0.0, 0.0, 1.0]);
+            let margin = w / 16.0;
+            for (i, line) in canvas.wrap(TINY, trouble, w - margin * 2.0, 4).iter().enumerate() {
+                canvas.text(x + margin, y + margin + 26.0 + i as f32 * 30.0, TINY, ACCENT, line);
             }
         }
-        self.draw_header(canvas, x - 48.0);
+        self.draw_header(canvas, MINI[0] - 48.0);
 
         // Times.
         let list = canvas.shorten(SMALL, &self.list, LANE - LEFT - 40.0);
@@ -438,9 +479,22 @@ impl GuideShown {
             if let Some(number) = row.number {
                 canvas.text(LEFT, y + 52.0, TINY, FAINT, &number.to_string());
             }
-            let (start, end) = (LEFT + 80.0, LANE - 20.0 - if row.favourite { 36.0 } else { 0.0 });
-            let name = canvas.shorten(LARGE, &row.name, end - start);
-            canvas.text(start, y + 53.0, LARGE, if row.playing { ACCENT } else { TEXT }, &name);
+            let (mut start, end) = (LEFT + 80.0, LANE - 20.0 - if row.favourite { 36.0 } else { 0.0 });
+            if let Some(logo) = &row.logo {
+                draw_logo(canvas, start, y + (GUIDE_PITCH - 4.0 - LOGO.1) / 2.0, logo);
+                start += LOGO.0 + 16.0;
+            }
+            let colour = if row.playing { ACCENT } else { TEXT };
+            if row.logo.is_none() || canvas.width(LARGE, &row.name) <= end - start {
+                let name = canvas.shorten(LARGE, &row.name, end - start);
+                canvas.text(start, y + 53.0, LARGE, colour, &name);
+            } else {
+                let lines = canvas.wrap(NAME, &row.name, end - start, 2);
+                let first = if lines.len() > 1 { 38.0 } else { 52.0 };
+                for (i, line) in lines.iter().enumerate() {
+                    canvas.text(start, y + first + i as f32 * 30.0, NAME, colour, line);
+                }
+            }
             if row.favourite {
                 canvas.heart(LANE - 44.0, y + 30.0, 24.0, ACCENT);
             }
@@ -466,8 +520,15 @@ impl GuideShown {
         let times = canvas.shorten(SMALL, &self.times, room);
         canvas.text(LEFT, 188.0, SMALL, FAINT, &times);
         let about = self.programme.as_ref().and_then(|p| p.description.as_deref()).unwrap_or_default();
-        for (i, line) in canvas.wrap(SMALL, about, room, 3).iter().enumerate() {
+        let lines = if self.hint.is_some() { 1 } else { 3 };
+        for (i, line) in canvas.wrap(SMALL, about, room, lines).iter().enumerate() {
             canvas.text(LEFT, 230.0 + i as f32 * 34.0, SMALL, TEXT, line);
+        }
+        if let Some(hint) = &self.hint {
+            let hint = canvas.shorten(LARGE, hint, room - 48.0);
+            let width = canvas.width(LARGE, &hint) + 48.0;
+            canvas.round([LEFT, 250.0, width, 56.0], 14.0, ON_NOW);
+            canvas.text(LEFT + 24.0, 288.0, LARGE, TEXT, &hint);
         }
     }
 

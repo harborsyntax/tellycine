@@ -4,9 +4,11 @@
 mod atlas;
 mod canvas;
 pub mod fonts;
+mod pictures;
 
 pub use canvas::Canvas;
 pub use fonts::{Fonts, Style, Weight};
+pub use pictures::Picture;
 
 /// Red, green, blue and opacity, from 0 to 1.
 pub type Colour = [f32; 4];
