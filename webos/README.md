@@ -2,6 +2,15 @@
 
 A native Live TV app for rooted LG TVs, written in Rust, with a focus on speed. It plays channels, with a guide, a channel list, categories and favourites, two channels at once in multi-view, and playlists are added from a phone. The [plan](PLAN.md) has how it's made and what's been measured.
 
+![The guide, with the channel still playing in the corner](screenshots/guide.jpg)
+
+| | |
+| --- | --- |
+| ![The banner over the picture](screenshots/banner.jpg) | ![The channel list over the picture](screenshots/channels.jpg) |
+| ![Two channels at once](screenshots/multi-view.jpg) | ![A channel's options](screenshots/options.jpg) |
+
+These were made on a PC, so the lettering differs a little from a TV's, and with made-up channels. The pictures are from [Big Buck Bunny](https://peach.blender.org) (© 2008 Blender Foundation, www.bigbuckbunny.org) and [Sintel](https://durian.blender.org) (© Blender Foundation, durian.blender.org), cropped and with the app over them, under [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/).
+
 ## Installing
 You need a [rooted](https://www.webosbrew.org/rooting/) LG TV, and a computer on the same network that can log in to it as `root` over SSH with a key. It's been tried on an OLED GX (2020) with webOS 5.6. On Windows, run these in Git Bash:
 
@@ -96,6 +105,7 @@ tools/build.sh   # out/tellycine.ipk
 | `crates/stream` | HTTP, MPEG-TS, and reading what the video and sound are. `tests/data` holds short streams made with ffmpeg. |
 | `crates/ui` | Draws text and boxes. |
 | `ipk` | `appinfo.json`, icons and splash screen (made from `branding/` by `tools/icons.js`). |
+| `screenshots` | The pictures above, which the Homebrew Channel listing uses too. |
 | `tools` | Set-up, building, the libraries' licences, the manifest for Homebrew Channel, and installing on a TV: `deploy.sh`, from a computer that reaches it, takes a release's version or a test build that `publish-test-build.sh` has put on the `webos-builds` branch. |
 
 ### Releasing
