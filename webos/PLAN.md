@@ -167,7 +167,7 @@ What the GX (webOS 5.6.2) did in a test with four clips at 50 pictures a second:
 
 - **Two is what the hardware shows.** There are two video outputs, main and sub, and a third picture has nowhere to go.
 - **Decoders are counted too.** There are four: up to 720p takes one, 1080p two, and 4K two to four. So each channel has to ask for its own size, not 4K as one alone does.
-- **A third and fourth** would have to be decoded by the processor, which has no room for HD at 50 pictures a second.
+- **A third and fourth** would have to be decoded by the processor. That hasn't been tried, and it's unlikely to keep up with HD at 50 pictures a second.
 - **Sound:** the TV has two sound decoders, and five channels in its mixer for sound that's decoded by software (`useSoftwareAudioDecoder`). Two sounds at once, and their volumes, still have to be tried with main and sub.
 
 ## Testing on the TV
