@@ -179,7 +179,8 @@ What the GX (webOS 5.6.2) did in a test with four clips at 50 pictures a second:
 - **Leaving it** doesn't open the channel again if it's on the main output with stereo sound. One on the sub output has to be.
 - **A channel that fails** is tried three more times, then left until it's asked for, as opening it for ever could cost the other its connection. If the TV gives one's decoders to the other, it isn't tried again by itself.
 - **HLS channels** are played by LG's own player, sound included, so two of those at once would still stop each other.
-- **To find out on the TV:** whether the app's own sound is heard there, whether it's in step with the picture once it has been through the TV, and how the sub output's picture looks when it's the big one.
+- **On the GX,** with two 1080p channels at 50 pictures a second, one with AAC sound and one with Dolby Digital Plus: both played for two minutes with sound from both and none of the 3,472 pictures each had shown by the last count dropped. First pictures came about a second after starting it. The sound was moved once, by 27 ms, and was then within 8 ms on average. Channels alone still opened afterwards.
+- **Not tried on the TV yet:** a 4K channel in multi-view, changing one of the two, and two HLS channels.
 
 ## Testing on the TV
 
