@@ -299,13 +299,8 @@ impl Browse {
         if let Some(old) = menu {
             // What's in use, unless something else that's still there was highlighted.
             self.open_menu(old.arranging, w);
-            if let (Some(new), Some(was)) = (&mut self.menu, old.choices.get(old.at))
-                && !matches!(was, Choice::List(..))
-                && let Some(at) = new.choices.iter().position(|choice| choice.is(was))
-            {
-                new.at = at;
-                let top = keep_in_view(old.top.to, at, MENU_ROWS, new.choices.len());
-                new.top = Slide::still(top);
+            if let Some(was) = old.choices.get(old.at).filter(|was| !matches!(was, Choice::List(..))) {
+                self.highlight(*was, old.top.to);
             }
         } else if self.rows.is_empty() {
             self.close();
@@ -429,9 +424,7 @@ impl Browse {
                 Key::Back | Key::Left | Key::Right if menu.arranging => {
                     if !repeat {
                         self.open_menu(false, w);
-                        let menu = self.menu.as_mut()?;
-                        menu.at = menu.choices.iter().position(|choice| *choice == Choice::Arrange)?;
-                        menu.top = Slide::still(keep_in_view(0.0, menu.at, MENU_ROWS, menu.choices.len()));
+                        self.highlight(Choice::Arrange, 0.0);
                     }
                     return None;
                 }
@@ -490,6 +483,15 @@ impl Browse {
         self.menu = Some(Menu { arranging, choices, at, top: Slide::still(top as f32) });
     }
 
+    /// Highlights something in the menu if it's there, scrolling no further than it has to from `top`.
+    fn highlight(&mut self, choice: Choice, top: f32) {
+        let Some(menu) = &mut self.menu else { return };
+        if let Some(at) = menu.choices.iter().position(|own| own.is(&choice)) {
+            menu.at = at;
+            menu.top = Slide::still(keep_in_view(top, at, MENU_ROWS, menu.choices.len()));
+        }
+    }
+
     /// Changes to another list, on the channel that's playing if it's there.
     fn change_to(&mut self, list: List, w: World) {
         self.menu = None;
@@ -537,7 +539,13 @@ impl Browse {
                 Choice::Arrange => self.open_menu(true, w),
                 Choice::List(_, 0) | Choice::Playlist(_, 0) => {}
                 Choice::List(list, _) => self.change_to(list, w),
-                Choice::Playlist(playlist, _) => self.change_to(w.channels.switch(self.list, playlist), w),
+                // It stays open, as there's a category to choose next.
+                choice @ Choice::Playlist(playlist, _) => {
+                    let top = menu.top.to;
+                    self.change_to(w.channels.switch(self.list, playlist), w);
+                    self.open_menu(false, w);
+                    self.highlight(choice, top);
+                }
                 Choice::CategoriesByName => arranged.categories_by_name ^= true,
                 Choice::ChannelsByName => arranged.channels_by_name ^= true,
                 Choice::WithGuide => arranged.with_guide ^= true,
@@ -1046,8 +1054,9 @@ mod tests {
         t.with(200, |b, _| b.menu.as_mut().unwrap().at = 3);
         t.press(300, Key::Ok);
         let two = |kind| List { playlist: Some(2), kind };
-        assert_eq!((t.browse.menu.is_none(), t.browse.list, t.name()), (true, two(Kind::All), "e"));
-        t.press(400, Key::Left);
+        assert_eq!((t.browse.list, t.name()), (two(Kind::All), "e"));
+        // The categories stay open on it, for one to be chosen.
+        assert_eq!(t.browse.menu.as_ref().unwrap().at, 3);
         assert_eq!(
             menu(&t)[5..],
             [
