@@ -1,6 +1,6 @@
 //! Plays short real streams from a server on this computer into a stand-in for the TV's decoder.
 
-use player::{Closing, Decoder, Event, Fed, Format, Kind, News, Session};
+use player::{Closing, Decoder, Event, Fed, Format, Kind, News, Session, Wanted};
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::mpsc::Sender;
@@ -80,7 +80,12 @@ impl Decoder for Pretend {
 
 fn open(address: String, did: &Arc<Mutex<Vec<Did>>>, after: Option<Closing>) -> Session {
     let did = did.clone();
-    Session::open(Source::new(address), None, move || Ok(Box::new(Pretend { did, events: None, offers: 0 })), after)
+    Session::open(
+        Source::new(address),
+        Wanted::Usual,
+        move || Ok(Box::new(Pretend { did, events: None, offers: 0 })),
+        after,
+    )
 }
 
 fn wait(what: &str, mut done: impl FnMut() -> bool) {
@@ -258,6 +263,60 @@ impl Decoder for Stuck {
     fn unload(&mut self) {}
 }
 
+/// Takes everything and never starts, as the TV's can with sound it doesn't like.
+struct Silent;
+
+impl Decoder for Silent {
+    fn load(&mut self, _: &Format, events: Sender<Event>) -> Result<(), String> {
+        events.send(Event::Loaded).map_err(|e| e.to_string())
+    }
+
+    fn play(&mut self) {}
+
+    fn feed(&mut self, _: Kind, _: i64, _: &[u8]) -> Fed {
+        Fed::Taken
+    }
+
+    fn unload(&mut self) {}
+}
+
+#[test]
+fn sound_that_stops_a_channel_starting_is_told() {
+    // Five seconds of pictures, with the sound of another stream that's MPEG's, over and over.
+    let is_sound = |packet: &&[u8]| (packet[1] & 0x1F, packet[2]) == (1, 1);
+    let (pictures, mpeg) = (file("h264-5s-aac"), file("h264-1080i-mp2"));
+    let sound: Vec<&[u8]> = mpeg.chunks(188).filter(is_sound).collect();
+    let data = pictures.chunks(188).filter(|p| !is_sound(p)).enumerate();
+    let data = data.flat_map(|(i, p)| [p, sound[i % sound.len()]].concat()).collect();
+    let session = Session::open(Source::new(serve_data(data)), Wanted::Usual, || Ok(Box::new(Silent)), None);
+    let (mut kind, mut stuck) = (None, false);
+    wait("it to be told", || {
+        while let Some(told) = session.next() {
+            match told.news {
+                News::Format(format) => kind = format.audio.map(|(codec, _)| codec),
+                News::SoundStuck => stuck = true,
+                _ => {}
+            }
+        }
+        stuck
+    });
+    assert_eq!(kind, Some(Codec::MpegAudio));
+    session.close().wait();
+}
+
+#[test]
+fn a_channel_can_be_played_without_its_sound() {
+    let did = Arc::new(Mutex::new(Vec::new()));
+    let pretend = did.clone();
+    let decoder = move || Ok(Box::new(Pretend { did: pretend, events: None, offers: 0 }) as Box<dyn Decoder>);
+    let session = Session::open(Source::new(serve("h264-720p-aac")), Wanted::Nothing, decoder, None);
+    wait("the pictures", || times(&did.lock().unwrap(), Kind::Video).len() == 19);
+    session.close().wait();
+    let did = did.lock().unwrap();
+    assert!(matches!(&did[0], Did::Load(format) if format.audio.is_none()));
+    assert!(times(&did, Kind::Audio).is_empty());
+}
+
 #[test]
 fn a_provider_that_sends_a_long_backlog_doesnt_fill_the_memory() {
     let data = std::fs::read(format!("{}/../stream/tests/data/mpeg2-576i-ac3.ts", env!("CARGO_MANIFEST_DIR"))).unwrap();
@@ -273,7 +332,7 @@ fn a_provider_that_sends_a_long_backlog_doesnt_fill_the_memory() {
             *count.lock().unwrap() += data.len();
         }
     });
-    let session = Session::open(Source::new(address), None, || Ok(Box::new(Stuck)), None);
+    let session = Session::open(Source::new(address), Wanted::Usual, || Ok(Box::new(Stuck)), None);
     let mut last = 0;
     wait("the server to be held back", || {
         std::thread::sleep(Duration::from_millis(300));

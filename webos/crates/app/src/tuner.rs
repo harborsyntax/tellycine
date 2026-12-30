@@ -3,7 +3,7 @@
 use crate::log;
 use crate::{decoder, languages, lg};
 use platform::window::{VideoWindow, Window};
-use player::{Closing, Format, HLS, News, Session, Stats, sound};
+use player::{Closing, Format, HLS, News, Session, Stats, Wanted, sound};
 use playlists::address::is_hls;
 use playlists::private::hide;
 use std::time::{Duration, Instant};
@@ -66,6 +66,8 @@ pub struct Tuner {
     hls: bool,
     /// Its sound came after it had started without, so it's been opened again for that. Once is enough.
     sound_came: bool,
+    /// The TV won't start with its sound, so it's played without.
+    silent: bool,
     /// The connection's down, whatever's still on screen.
     dropped: bool,
     format: Option<Format>,
@@ -142,6 +144,7 @@ impl Tuner {
             retry: None,
             hls: false,
             sound_came: false,
+            silent: false,
             dropped: false,
             format: None,
             fed: 0,
@@ -176,7 +179,7 @@ impl Tuner {
         (self.sounds, self.sound_names, self.sound) = (Vec::new(), Vec::new(), None);
         self.asked = Instant::now();
         self.state = State::Opening;
-        (self.tries, self.sound_came) = (0, false);
+        (self.tries, self.sound_came, self.silent) = (0, false, false);
         self.hls = is_hls(&source.address);
         self.summary = "never started".into();
         self.start();
@@ -200,11 +203,15 @@ impl Tuner {
         self.opened = Instant::now();
         let window = self.video.as_ref().map(VideoWindow::id).unwrap_or_default();
         let (app, source, after) = (self.app.clone(), self.source.clone(), self.closing.take());
-        let chosen = self.chosen.clone();
+        let wanted = match &self.chosen {
+            _ if self.silent => Wanted::Nothing,
+            Some(key) => Wanted::Like(key.clone()),
+            None => Wanted::Usual,
+        };
         self.session = Some(if self.hls {
             Session::start(move |closer, tell| lg::play(&source.address, &app, &window, after, closer, tell))
         } else {
-            Session::open(source, chosen, move || decoder::open(app, window), after)
+            Session::open(source, wanted, move || decoder::open(app, window), after)
         });
     }
 
@@ -269,6 +276,11 @@ impl Tuner {
                         self.state = State::Opening;
                         self.start();
                     }
+                }
+                News::SoundStuck => {
+                    log!("  {after} ms it won't start with its sound, so it's opened without");
+                    self.silent = true;
+                    self.start();
                 }
                 News::Fed => {
                     log!("  {after} ms first data fed");

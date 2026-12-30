@@ -24,6 +24,9 @@ const LOAD: Duration = Duration::from_secs(5);
 const PICTURES_WITHOUT_SOUND: usize = 25;
 const LENGTH_WITHOUT_SOUND: i64 = 3 * 90_000;
 const WAIT_FOR_SOUND: Duration = Duration::from_millis(1500);
+/// How long a decoder that's been given enough has to start with sound it may not take.
+const START: Duration = Duration::from_secs(3);
+const ENOUGH_TO_START: i64 = 2_000_000_000;
 /// How long past the last picture's time to call it stopped.
 const STALLED: Duration = Duration::from_millis(400);
 /// How soon to log how it's going, and at most how long until the next time: each is twice the last.
@@ -89,6 +92,8 @@ pub enum News {
     Format(Format),
     /// Its sound has come, after it was started without. Opening it again would play it.
     SoundCame,
+    /// The decoder has everything and won't start, which its kind of sound can do. Without, it would.
+    SoundStuck,
     /// The decoder has been given its first data.
     Fed,
     /// The decoder says it's playing, which can be well before there's a picture.
@@ -154,19 +159,18 @@ impl Closing {
 }
 
 impl Session {
-    /// Starts a stream, with the sound track that `chosen` is the key of, if any is. `decoder` is made on
-    /// the session's own thread. If `after` is still closing, connecting doesn't wait for it but decoding
+    /// Starts a stream, with the sound that's wanted. `decoder` is made on the session's own thread. If `after` is still closing, connecting doesn't wait for it but decoding
     /// does.
     pub fn open(
         source: Source,
-        chosen: Option<String>,
+        wanted: Wanted,
         decoder: impl FnOnce() -> Result<Box<dyn Decoder>, String> + Send + 'static,
         after: Option<Closing>,
     ) -> Session {
         let count = Count::default();
         let counted = count.clone();
         let play = move |closer: &Closer, tell: &Tell| {
-            run(source, chosen.as_deref(), decoder, after, &Around { closer, tell, count: &counted })
+            run(source, &wanted, decoder, after, &Around { closer, tell, count: &counted })
         };
         let mut session = Session::start(play);
         session.count = count;
@@ -235,6 +239,16 @@ impl Tell {
     }
 }
 
+/// Which sound to play.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum Wanted {
+    #[default]
+    Usual,
+    /// The track with this key, or the most like it.
+    Like(String),
+    Nothing,
+}
+
 /// What a session's threads share.
 struct Around<'a> {
     closer: &'a Closer,
@@ -289,7 +303,7 @@ struct Opening {
     packets: Vec<Packet>,
 }
 
-fn opening(waiting: &Waiting, chosen: Option<&str>, around: &Around) -> Result<Opening, String> {
+fn opening(waiting: &Waiting, wanted: &Wanted, around: &Around) -> Result<Opening, String> {
     let Around { closer, tell, .. } = around;
     let mut video: Option<Track> = None;
     let mut audio: Option<(Track, Listener)> = None;
@@ -307,7 +321,11 @@ fn opening(waiting: &Waiting, chosen: Option<&str>, around: &Around) -> Result<O
                 tell.step(format!("tracks: {}", list.join(", ")));
                 video = Some(tracks.iter().find(|t| t.codec.is_video()).ok_or("there's no picture")?.clone());
                 let sounds: Vec<Track> = tracks.iter().filter(|t| !t.codec.is_video()).cloned().collect();
-                let picked = sound::pick(&tracks, chosen);
+                let picked = match wanted {
+                    Wanted::Usual => sound::pick(&tracks, None),
+                    Wanted::Like(key) => sound::pick(&tracks, Some(key)),
+                    Wanted::Nothing => None,
+                };
                 let playing = sounds.iter().position(|t| Some(t) == picked);
                 audio = picked.map(|track| (track.clone(), Listener::new(track.codec)));
                 tell.news(News::Sounds(sounds, playing));
@@ -407,7 +425,7 @@ impl Queue {
 
 fn run(
     source: Source,
-    chosen: Option<&str>,
+    wanted: &Wanted,
     decoder: impl FnOnce() -> Result<Box<dyn Decoder>, String>,
     after: Option<Closing>,
     around: &Around,
@@ -425,7 +443,7 @@ fn run(
         tell.step("old stream closed");
     }
     let mut decoder = decoder()?;
-    let opening = opening(&waiting, chosen, around)?;
+    let opening = opening(&waiting, wanted, around)?;
     tell.news(News::Format(opening.format.clone()));
     let result = play(&mut *decoder, opening, &waiting, around);
     decoder.unload();
@@ -439,6 +457,9 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
     tell.step("decoder asked for");
     let (mut video, mut audio) = (Queue::default(), Queue::default());
     let (mut change, mut missing) = (opening.change, opening.missing);
+    // All the TV takes for certain is Dolby and AAC.
+    let mut doubtful = opening.format.audio.is_some_and(|(codec, _)| codec == Codec::MpegAudio);
+    let mut first_fed: Option<Instant> = None;
     let mut sort = |packet: Packet, video: &mut Queue, audio: &mut Queue| {
         let time = packet.pts.map(|pts| (pts - opening.start) * 100_000 / 9);
         if packet.pid == opening.video {
@@ -467,7 +488,7 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
     let (mut loaded, mut shown, mut dropped, mut at) = (false, 0, 0, 0);
     // When the decoder last said the time, and the last picture's time if it's stopped there.
     let (mut said, mut stalled) = (Instant::now(), None);
-    let (mut fed, mut started) = (false, false);
+    let mut started = false;
     let mut ended: Option<String> = None;
     let (mut reported, mut again) = (Instant::now(), REPORT);
     loop {
@@ -507,9 +528,15 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
         let mut busy = false;
         if loaded {
             busy = video.feed(Kind::Video, decoder, waiting, tell) | audio.feed(Kind::Audio, decoder, waiting, tell);
-            if busy && !std::mem::replace(&mut fed, true) {
+            if busy && first_fed.is_none() {
+                first_fed = Some(Instant::now());
                 tell.news(News::Fed);
             }
+        }
+        let waited = first_fed.is_some_and(|since| since.elapsed() > START);
+        if doubtful && !started && waited && video.last > ENOUGH_TO_START {
+            doubtful = false;
+            tell.news(News::SoundStuck);
         }
         let left = Duration::from_nanos((video.last - at).max(0) as u64);
         count.change(|stats| (stats.shown, stats.dropped, stats.ahead) = (shown, dropped, left));
