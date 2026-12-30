@@ -70,4 +70,4 @@ tools/build.sh   # out/tellycine.ipk
 
 The version is in `Cargo.toml` and `ipk/appinfo.json`; `build.sh` checks they match.
 
-The log is `tellycine.log` beside the program on the TV, started again each time the app opens.
+The log is `tellycine.log` beside the program on the TV, started again each time the app opens. The one before is kept as `tellycine.last.log`.

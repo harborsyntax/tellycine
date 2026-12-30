@@ -281,7 +281,7 @@ impl Library {
                     Err(why) => {
                         wrong = true;
                         let why = hide(&why, &playlist.secrets());
-                        log!("playlist {}: FAILED {why}", playlist.name);
+                        log!("playlist {}: FAILED {why}", playlist.id);
                         Some(why)
                     }
                 };
@@ -302,7 +302,8 @@ impl Library {
             device::give_way();
             let added =
                 adding::add(&form, &file, now()).inspect_err(|why| log!("nothing added from a phone: {why}"))?;
-            log!("playlist {}: added from a phone, with {} channels", added.name, added.channels);
+            // Not its name: that can be the server's, and the log is for others to read.
+            log!("playlist {}: added from a phone, with {} channels", added.id, added.channels);
             let told = Store::open(&file).and_then(|store| tell_channels(&store, &updates));
             let _ = told.inspect_err(|e| log!("the channels couldn't be read: {e}"));
             let _ = updates.send(Update::Added(added.name.clone()));
@@ -466,13 +467,13 @@ fn refresh_guides(file: &Path, how: &Guides) -> bool {
         match guide::refresh(&mut store, playlist, &around) {
             Ok(Outcome::NotDue) => {}
             Ok(Outcome::Unchanged) => {
-                log!("guide for {}: the same as last time", playlist.name);
+                log!("guide for playlist {}: the same as last time", playlist.id);
                 went(None);
             }
             Ok(Outcome::Imported(s)) => {
                 log!(
-                    "guide for {}: {} of {} programmes for {} of {} channels, {:.1} MB downloaded in {:.1} s and imported in {:.1} s, {:?} MB used",
-                    playlist.name,
+                    "guide for playlist {}: {} of {} programmes for {} of {} channels, {:.1} MB downloaded in {:.1} s and imported in {:.1} s, {:?} MB used",
+                    playlist.id,
                     s.kept,
                     s.read,
                     s.with,
@@ -484,13 +485,13 @@ fn refresh_guides(file: &Path, how: &Guides) -> bool {
                 );
                 let trouble = s.trouble.map(|trouble| hidden(&trouble));
                 if let Some(trouble) = &trouble {
-                    log!("guide for {}: {trouble}", playlist.name);
+                    log!("guide for playlist {}: {trouble}", playlist.id);
                 }
                 went(trouble);
             }
             Err(why) => {
                 let why = hidden(&why);
-                log!("guide for {}: FAILED {why}", playlist.name);
+                log!("guide for playlist {}: FAILED {why}", playlist.id);
                 went(Some(why));
                 fine = false;
             }
@@ -521,7 +522,7 @@ fn refresh_one(playlist: &Playlist, file: &Path, updates: &Sender<Update>) -> Re
     save().map_err(|e| format!("it couldn't be saved: {e}"))?;
     log!(
         "playlist {}: {} channels in {} categories, read in {read} ms and saved in {} ms",
-        playlist.name,
+        playlist.id,
         new.channels.len(),
         new.categories.len(),
         started.elapsed().as_millis() - read

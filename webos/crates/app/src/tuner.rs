@@ -80,7 +80,10 @@ pub struct Tuner {
 fn explain(why: &str) -> String {
     match why.strip_prefix("the server answered ") {
         Some("404") => "The provider says this channel isn't available (404)".into(),
-        Some(status @ ("401" | "403")) => format!("The provider refused to play this channel ({status})"),
+        // Some panels make up their own numbers in the 400s, which all mean no.
+        Some(status) if status.len() == 3 && status.starts_with('4') => {
+            format!("The provider refused to play this channel ({status})")
+        }
         _ => {
             let mut letters = why.chars();
             let first = letters.next().map(|c| c.to_uppercase().to_string()).unwrap_or_default();
@@ -435,6 +438,7 @@ mod tests {
     fn failures_are_put_plainly() {
         assert_eq!(explain("the server answered 404"), "The provider says this channel isn't available (404)");
         assert_eq!(explain("the server answered 502"), "The server answered 502");
+        assert_eq!(explain("the server answered 469"), "The provider refused to play this channel (469)");
         assert_eq!(explain("there's no picture"), "There's no picture");
     }
 

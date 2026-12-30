@@ -76,6 +76,7 @@ fn free(name: &str, taken: &[String]) -> String {
 
 /// A playlist that's been added.
 pub struct Added {
+    pub id: i64,
     pub name: String,
     pub channels: usize,
 }
@@ -105,12 +106,12 @@ fn save(mut named: Named, given: bool, found: &Fetched, file: &Path, now: i64) -
     if !given {
         named.name = free(&named.name, &others.map(|p| p.name).collect::<Vec<_>>());
     }
-    store.add(&named, found, now)?;
+    let id = store.add(&named, found, now)?;
     // Channels that were only there to test with.
     for test in store.playlists()?.iter().filter(|p| p.address == crate::library::TEST) {
         store.remove(test.id)?;
     }
-    Ok(Added { name: named.name, channels: found.channels.len() })
+    Ok(Added { id, name: named.name, channels: found.channels.len() })
 }
 
 #[cfg(test)]
