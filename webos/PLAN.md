@@ -205,7 +205,7 @@ Playlists, or single test channels, go in a file beside `deploy.sh`: see the [RE
 | Rust asks for a newer Linux than the GX has (4.15, against 4.4) | It runs, including threads and networking. C++ is the fallback |
 | Channel changes are slow when formats differ | They aren't: under a second between formats, unless the provider is slow |
 | An LG update could remove root | Keep automatic updates off. LG has patched the known methods in current webOS 5 firmware |
-| Licences: Płyń is GPL-3.0, Kodi GPL-2.0 or later, SS4S LGPL-3.0, and Tellycine has no licence file | Learn from them, copy no code |
+| Licences: Płyń is GPL-3.0, Kodi GPL-2.0 or later, SS4S LGPL-3.0, and Tellycine is MIT | Learn from them, copy no code |
 
 ## Sources
 

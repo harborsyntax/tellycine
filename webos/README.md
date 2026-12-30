@@ -100,3 +100,6 @@ tools/build.sh   # out/tellycine.ipk
 The version is in `Cargo.toml` and `ipk/appinfo.json`; `build.sh` checks they match. To release, change it in both, run `cargo check` so that `Cargo.lock` follows, and say what's new in `release-notes/v<version>.md`. The [webOS workflow](../.github/workflows/webos.yml) tests and builds every change, and publishes `webos-v<version>` when a new version reaches `main`. These releases are never marked "latest": Android TVs update from the address of the latest one.
 
 The log is `tellycine.log` beside the program on the TV, started again each time the app opens. The one before is kept as `tellycine.last.log`.
+
+## Licence
+[MIT](../LICENSE), like the rest of Tellycine. The libraries it's built with have their own, which are in the package as `LICENSES.txt`.

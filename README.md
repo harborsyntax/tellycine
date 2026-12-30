@@ -100,3 +100,7 @@ Requires JDK 17 and the Android SDK. See [Development](docs/Development.md) for 
 Movie and series details, when you turn them on, come from [TMDB](https://www.themoviedb.org). This product uses the TMDB API but is not endorsed or certified by TMDB.
 
 Dolby Digital, DTS and MPEG sound is played with [FFmpeg](https://ffmpeg.org), licensed under the [GNU LGPL 2.1](https://github.com/FFmpeg/FFmpeg/blob/n6.0.1/COPYING.LGPLv2.1) or later, through Media3's FFmpeg extension (Apache License 2.0). See [`ffmpeg`](ffmpeg/README.md) for its source and how it's built.
+
+## Licence
+
+Tellycine is under the [MIT License](LICENSE). The exception is [`ffmpeg`](ffmpeg/README.md#licences), which holds other projects' work under their own licences: Media3's extension ([Apache License 2.0](https://www.apache.org/licenses/LICENSE-2.0)) and FFmpeg (LGPL 2.1 or later).
