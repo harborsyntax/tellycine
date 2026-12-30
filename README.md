@@ -68,7 +68,7 @@ Tellycine is a player only. It doesn't provide any channels or content; you add 
 - **Quick to change channel:** the banner appears at once and the picture in about a second, played by the TV's own decoder in up to 4K HDR.
 - **Quick to browse:** a grid guide with the picture still playing in the corner, and a channel list over it, that keep up with thousands of channels.
 
-It's for Live TV so far, with a TV guide, favourites, several playlists (M3U and Xtream Codes) and adding them from your phone with a QR code.
+It's for Live TV so far, with a TV guide, favourites, two channels at once in multi-view, several playlists (M3U and Xtream Codes) and adding them from your phone with a QR code.
 
 **[Download it](https://github.com/harborsyntax/tellycine/releases?q=webos)** · **[Installing and using it](webos/README.md)**
 

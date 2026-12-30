@@ -7,7 +7,7 @@ You need a [rooted](https://www.webosbrew.org/rooting/) LG TV, and a computer on
 
 ```bash
 curl -fLO https://raw.githubusercontent.com/harborsyntax/tellycine/main/webos/tools/deploy.sh
-bash deploy.sh <the TV's address> 0.1.0
+bash deploy.sh <the TV's address> 0.2.0
 ```
 
 That downloads the version you ask for from the [releases](https://github.com/harborsyntax/tellycine/releases?q=webos), checks it, installs it and opens it. The app is then on the TV's home screen. The `.ipk` in the release is an ordinary webOS package, so other ways of installing one should work too, but haven't been tried.
