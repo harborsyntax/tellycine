@@ -328,8 +328,11 @@ impl Tuner {
                     if self.playing_since.is_none() {
                         self.summary = format!("failed: {why}");
                     }
-                    self.retry = Some(now + Duration::from_millis(WAITS[self.tries.min(WAITS.len() - 1)]));
-                    self.tries += 1;
+                    // Trying again won't change what the TV can play.
+                    if why != decoder::CANT {
+                        self.retry = Some(now + Duration::from_millis(WAITS[self.tries.min(WAITS.len() - 1)]));
+                        self.tries += 1;
+                    }
                     self.state = State::Failed(why);
                     change = Some(Change::Trouble);
                 }
@@ -363,6 +366,7 @@ impl Tuner {
             State::Opening => (now - self.asked > SLOW).then(|| "Connecting…".into()),
             State::Stalled if self.dropped => Some("Reconnecting…".into()),
             State::Stalled => Some("Waiting for the stream…".into()),
+            State::Failed(why) if why == decoder::CANT => Some(format!("{}.", explain(why))),
             State::Failed(why) => Some(format!("{}. Trying again…", explain(why))),
         }
     }

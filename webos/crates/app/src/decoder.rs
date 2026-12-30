@@ -40,6 +40,9 @@ fn sound(codec: Codec, channels: u8, rate: u32) -> (&'static str, Option<(&'stat
     }
 }
 
+/// What it fails with for MPEG-2, which webOS 5.6.2's player has no name for when it's an app that feeds it.
+pub const CANT: &str = "this channel's picture is MPEG-2, which the TV can't play from an app";
+
 /// What the player wants to know before it takes a stream. `None` for video it can't take.
 ///
 /// On webOS 5.6.2 the picture starts 0.45 to 0.5 seconds after the first data. Only the kind of
@@ -48,7 +51,6 @@ fn payload(format: &Format, app: &str, window: &str) -> Option<Value> {
     let video = match format.video {
         Codec::H264 => "H264",
         Codec::Hevc => "H265",
-        Codec::Mpeg2 => "MPEG2",
         _ => return None,
     };
     let picture = &format.picture;
@@ -134,7 +136,7 @@ fn hdr(format: &Format) -> Option<Value> {
 
 impl Decoder for TvDecoder {
     fn load(&mut self, format: &Format, events: Sender<Event>) -> Result<(), String> {
-        let payload = payload(format, &self.app, &self.window).ok_or("this kind of video can't be decoded yet")?;
+        let payload = payload(format, &self.app, &self.window).ok_or(CANT)?;
         self.starfish.load(&payload.to_string(), move |event| {
             let _ = events.send(match event {
                 starfish::Event::Loaded => Event::Loaded,
@@ -256,5 +258,8 @@ mod tests {
         let said = payload(&format, "app", "w").unwrap();
         assert_eq!(said["args"][0]["option"]["needAudio"], false);
         assert_eq!(hdr(&format), None);
+
+        format.video = Codec::Mpeg2;
+        assert!(payload(&format, "app", "w").is_none());
     }
 }
