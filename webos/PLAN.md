@@ -2,7 +2,7 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** milestones 0 and 1 are done. Milestones 2 and 3 are built and measured, and in use with a full playlist and guide. Milestone 4 is on the TV: playlists have been added from a phone and removed on the TV, and guides of 13 to 31 MB were read while a channel played without dropping a picture. Sound that's MPEG plays too. Playlists to choose from in the guide, sorting, filtering, hiding categories and holding Back to go back to the picture are on it too: the TV gives the app a held Back as its Exit key once it's asked to. A channel has played for an hour without dropping a picture. Still to try there is choosing between sound tracks. Milestone 5 is version 0.1.0. Version 0.2.0 adds [channel logos](#channel-logos) and [two channels at once](#several-channels-at-once).
+**Status:** milestones 0 and 1 are done. Milestones 2 and 3 are built and measured, and in use with a full playlist and guide. Milestone 4 is on the TV: playlists have been added from a phone and removed on the TV, and guides of 13 to 31 MB were read while a channel played without dropping a picture. Sound that's MPEG plays too. Playlists to choose from in the guide, sorting, filtering, hiding categories and holding Back to go back to the picture are on it too: the TV gives the app a held Back as its Exit key once it's asked to. A channel has played for an hour without dropping a picture. Still to try there is choosing between sound tracks. Milestone 5 is version 0.1.0. Version 0.2.0 adds [channel logos](#channel-logos) and [two channels at once](#several-channels-at-once). Version 0.3.0 gets it ready for [Homebrew Channel](#homebrew-channel).
 
 **The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
 
@@ -193,7 +193,7 @@ To be listed there, the app has to meet its [rules](https://www.webosbrew.org/de
 - **ID:** it has to be under a domain that's ours or our GitHub name, and can't change once it's listed. So after 0.2.0 it went from `app.tellycine.webos` to `io.github.harborsyntax.tellycine`, which the TV takes for a different app.
 - **No starting with the TV:** the setting for it, which put the app on the TV's list of inputs, was removed after 0.2.0. It was never tried, and it would have been the only thing the app changed outside its own folder.
 - **Screenshots:** in `screenshots/`, with made-up channels and Blender's open films, which are free to show.
-- **Still to do:** a release with the new ID, and installing it through Homebrew Channel.
+- **Still to do:** installing it through Homebrew Channel, and sending the listing in `homebrew/`.
 
 ## Testing on the TV
 
