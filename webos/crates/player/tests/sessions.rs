@@ -12,7 +12,14 @@ use stream::ts::Codec;
 
 /// Serves a file, then holds the connection open as a live channel would.
 fn serve(name: &str) -> String {
-    let data = std::fs::read(format!("{}/../stream/tests/data/{name}.ts", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    serve_data(file(name))
+}
+
+fn file(name: &str) -> Vec<u8> {
+    std::fs::read(format!("{}/../stream/tests/data/{name}.ts", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+fn serve_data(data: Vec<u8>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}/live.ts", listener.local_addr().unwrap());
     std::thread::spawn(move || {
@@ -147,6 +154,46 @@ fn mpeg_sound_is_decoded_first() {
     // A frame is 24 ms, in 1,152 samples for each channel.
     let sound = times(&did, Kind::Audio);
     assert!(sound.windows(2).all(|w| w[1] - w[0] == 24), "{sound:?}");
+}
+
+/// Plays five and a half seconds of a stream whose sound only starts this far through it. Gives the
+/// sound it started with, whether it said that the sound came later, and what it said about it.
+fn with_late_sound(from: f64) -> (Option<Codec>, bool, Option<String>) {
+    let whole = file("h264-5s-aac");
+    let count = whole.len() / 188;
+    let is_sound = |packet: &[u8]| (packet[1] & 0x1F, packet[2]) == (1, 1);
+    let kept = whole.chunks(188).enumerate().filter(|(i, p)| !is_sound(p) || *i as f64 >= from * count as f64);
+    let did = Arc::new(Mutex::new(Vec::new()));
+    let session = open(serve_data(kept.flat_map(|(_, p)| p.to_vec()).collect()), &did, None);
+    wait("the pictures", || times(&did.lock().unwrap(), Kind::Video).len() >= 130);
+    session.cut();
+    let (mut started, mut came, mut said) = (None, false, None);
+    while let Some(told) = session.next() {
+        match told.news {
+            News::Format(format) => started = Some(format.audio.map(|(codec, _)| codec)),
+            News::SoundCame => came = true,
+            News::Step(step) if step.starts_with("no sound") => said = Some(step),
+            _ => {}
+        }
+    }
+    session.close().wait();
+    (started.expect("it started"), came, said)
+}
+
+#[test]
+fn sound_thats_a_little_late_is_waited_for() {
+    assert_eq!(with_late_sound(0.0), (Some(Codec::Aac), false, None));
+    // More than 25 pictures in.
+    assert_eq!(with_late_sound(0.45), (Some(Codec::Aac), false, None));
+}
+
+#[test]
+fn sound_that_comes_later_still_is_told() {
+    let (started, came, said) = with_late_sound(0.8);
+    assert_eq!((started, came), (None, true));
+    assert_eq!(said.unwrap(), "no sound in the first 3000 ms, so it starts without: none came");
+    let (started, came, _) = with_late_sound(1.0);
+    assert_eq!((started, came), (None, false));
 }
 
 #[test]

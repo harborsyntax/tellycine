@@ -64,6 +64,8 @@ pub struct Tuner {
     retry: Option<Instant>,
     /// It turned out to be HLS, whatever its address.
     hls: bool,
+    /// Its sound came after it had started without, so it's been opened again for that. Once is enough.
+    sound_came: bool,
     /// The connection's down, whatever's still on screen.
     dropped: bool,
     format: Option<Format>,
@@ -139,6 +141,7 @@ impl Tuner {
             tries: 0,
             retry: None,
             hls: false,
+            sound_came: false,
             dropped: false,
             format: None,
             fed: 0,
@@ -173,7 +176,7 @@ impl Tuner {
         (self.sounds, self.sound_names, self.sound) = (Vec::new(), Vec::new(), None);
         self.asked = Instant::now();
         self.state = State::Opening;
-        self.tries = 0;
+        (self.tries, self.sound_came) = (0, false);
         self.hls = is_hls(&source.address);
         self.summary = "never started".into();
         self.start();
@@ -259,6 +262,13 @@ impl Tuner {
                     log!("  {after} ms format: {format:?}");
                     self.format = Some(format);
                     self.place(window);
+                }
+                News::SoundCame => {
+                    log!("  {after} ms its sound has come");
+                    if !std::mem::replace(&mut self.sound_came, true) {
+                        self.state = State::Opening;
+                        self.start();
+                    }
                 }
                 News::Fed => {
                     log!("  {after} ms first data fed");
