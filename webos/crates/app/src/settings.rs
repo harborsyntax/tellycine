@@ -41,6 +41,7 @@ enum Act {
     Show(i64, Option<usize>, bool),
     Refresh(i64),
     Remove(i64),
+    Erase,
     Done,
 }
 
@@ -67,6 +68,8 @@ pub enum Asked {
     Show(i64, Option<usize>, bool),
     Refresh(i64),
     Remove(i64),
+    /// Remove everything that's been kept on the TV, and close the app.
+    Erase,
     Closed,
 }
 
@@ -109,7 +112,7 @@ impl Place {
 pub struct Settings {
     /// The pages that are open, each from the one before.
     pages: Vec<Place>,
-    /// The playlist that's removed if OK is pressed again.
+    /// Whether pressing OK again removes the playlist, or everything.
     sure: bool,
     touched: Instant,
     /// Since when Up or Down has been held.
@@ -219,6 +222,14 @@ impl Settings {
             Page::Main => {
                 let names: Vec<&str> = facts.playlists.iter().map(|(p, _)| p.name.as_str()).collect();
                 let days = count(facts.days as usize, "day");
+                let (erase, note) = if self.sure {
+                    (
+                        "Press OK again to remove it all",
+                        "The app closes, and starts from nothing the next time it's opened",
+                    )
+                } else {
+                    ("Remove all data", "Playlists, logins, favourites and settings. Uninstalling leaves them behind")
+                };
                 vec![
                     row("Playlists", names.len().to_string(), names.join(", "), Act::Open(Page::Playlists)),
                     add,
@@ -241,6 +252,7 @@ impl Settings {
                         "Shows how the picture, sound and connection are doing",
                         Act::Nerds,
                     ),
+                    row(erase, "", note, Act::Erase),
                 ]
             }
             Page::Playlists => {
@@ -344,7 +356,7 @@ impl Settings {
             Act::Nerds => Some(Asked::Nerds(!facts.nerds)),
             Act::Show(id, which, on) => Some(Asked::Show(id, which, on)),
             Act::Refresh(id) => Some(Asked::Refresh(id)),
-            Act::Remove(_) if !self.sure => {
+            Act::Remove(_) | Act::Erase if !self.sure => {
                 self.sure = true;
                 None
             }
@@ -352,6 +364,7 @@ impl Settings {
                 self.back();
                 Some(Asked::Remove(id))
             }
+            Act::Erase => Some(Asked::Erase),
             Act::Done => self.back(),
         }
     }
@@ -457,9 +470,10 @@ mod tests {
         assert_eq!(t.keys(&[Key::Down, Key::Ok]), Some(Asked::Logos(false)));
         assert_eq!(t.keys(&[Key::Down, Key::Ok]), Some(Asked::WithTv(true)));
         assert_eq!(t.keys(&[Key::Down, Key::Right]), Some(Asked::Nerds(false)));
+        t.keys(&[Key::Down]);
         // Round to the top, but not with the key held.
         assert_eq!(t.settings.key(Key::Down, true, &t.facts, t.now), None);
-        assert_eq!(t.on(), "Stats for nerds");
+        assert_eq!(t.on(), "Remove all data");
         t.keys(&[Key::Down]);
         assert_eq!(t.on(), "Playlists");
     }
@@ -475,6 +489,18 @@ mod tests {
         assert_eq!(t.on(), "Remove");
         assert_eq!(t.keys(&[Key::Ok, Key::Ok]), Some(Asked::Remove(4)));
         assert_eq!(t.settings.page(), Page::Playlists);
+    }
+
+    #[test]
+    fn removing_everything_takes_two_presses() {
+        let mut t = Try::new(Page::Main);
+        assert_eq!(t.keys(&[Key::Up, Key::Ok]), None);
+        assert_eq!(t.on(), "Press OK again to remove it all");
+        // Anything else, and it's asked again.
+        t.keys(&[Key::Up, Key::Down]);
+        assert_eq!((t.on(), t.keys(&[Key::Right])), ("Remove all data".into(), None));
+        assert_eq!(t.keys(&[Key::Ok]), None);
+        assert_eq!(t.keys(&[Key::Ok]), Some(Asked::Erase));
     }
 
     #[test]

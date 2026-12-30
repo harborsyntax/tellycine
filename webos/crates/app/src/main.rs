@@ -76,6 +76,8 @@ const NEAR: usize = 3;
 const HOLD: Duration = Duration::from_millis(500);
 const SAME_HOLD: Duration = Duration::from_secs(5);
 const SAID: Duration = Duration::from_secs(1);
+/// How long the TV has to answer when there's nothing else to do but wait.
+const ANSWER: Duration = Duration::from_secs(2);
 /// A frame that took longer than this was seen to.
 const LATE: Duration = Duration::from_millis(25);
 /// The pointer's main button.
@@ -150,6 +152,7 @@ fn run(started: Instant) -> Result<(), String> {
         second: None,
         closing: Vec::new(),
         multi: None,
+        erase: false,
         layout: Layout::read(&setting(LAYOUT).unwrap_or_default()),
         picking: None,
         zap: Zap::new(channels, started),
@@ -181,10 +184,15 @@ fn run(started: Instant) -> Result<(), String> {
         app.open_settings(Page::Phone, &library);
     }
     let result = app.watch(&mut library, started);
-    let App { window, mut tuner, second, closing, .. } = app;
+    let App { window, mut tuner, second, closing, erase, phone, logos, guide, .. } = app;
     // Both at once, and then each is waited for.
     tuner.stop();
     closing.into_iter().chain(second).chain([tuner]).for_each(|tuner| tuner.finish(&window));
+    if erase {
+        drop((phone, logos, guide));
+        library.erase().map_err(|e| format!("not everything could be removed: {e}"))?;
+        log!("everything that was kept has been removed");
+    }
     result
 }
 
@@ -257,6 +265,8 @@ struct App {
     second: Option<Tuner>,
     closing: Vec<Tuner>,
     multi: Option<Multi>,
+    /// Whether to remove everything that's been kept, which closes the app.
+    erase: bool,
     /// The layout it had last.
     layout: Layout,
     picking: Option<Picking>,
@@ -701,6 +711,15 @@ impl App {
             }
             Asked::Refresh(playlist) => library.refresh_now(playlist),
             Asked::Remove(playlist) => library.remove(playlist),
+            Asked::Erase => {
+                // It's the TV that remembers this.
+                if self.facts.with_tv {
+                    let answer = startup::set(ID, "Tellycine", false).recv_timeout(ANSWER);
+                    log!("starting with the TV off: {answer:?}");
+                }
+                self.erase = true;
+                return;
+            }
         }
         self.settings_changed(library);
     }
@@ -1091,6 +1110,9 @@ impl App {
                     window: size,
                     memory: device::memory_used(),
                 });
+            }
+            if self.erase {
+                return Ok(());
             }
             if self.back.is_some_and(|since| now - since >= HOLD) {
                 log!("Back held for {} ms", HOLD.as_millis());
