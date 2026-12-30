@@ -7,26 +7,49 @@ use platform::starfish::{self, Starfish};
 use player::{Decoder, Event, Fed, Format, Kind};
 use serde_json::{Value, json};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 use stream::ts::Codec;
 
 /// How loud a channel is on its own.
 pub const LOUDEST: u8 = 100;
 
-/// How a channel shares the TV with others.
+/// Has the TV's own decoders do the sound of two channels, to see how that differs. Temporary.
+pub static TVS_OWN_SOUND: AtomicBool = AtomicBool::new(false);
+
+/// Which of the TV's two video outputs a channel's picture goes to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Output {
+    /// It has the TV to itself.
+    #[default]
+    Alone,
+    /// It's one of two. If neither said which, the second would take the first one's place.
+    Main,
+    Sub,
+}
+
+impl Output {
+    /// LG's name for it, if it matters which.
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            Output::Alone => None,
+            Output::Main => Some("main_video"),
+            Output::Sub => Some("sub_video"),
+        }
+    }
+}
+
+/// How a channel shares the TV with another.
 #[derive(Clone)]
 pub struct Share {
     /// How loud it is, up to `LOUDEST`. It can change while the channel plays.
     pub volume: Arc<AtomicU8>,
-    /// It has the TV to itself, so there's room for its picture to become any size.
-    pub alone: bool,
-    pub extra: Value,
+    pub output: Output,
 }
 
 impl Default for Share {
     fn default() -> Share {
-        Share { volume: Arc::new(LOUDEST.into()), alone: true, extra: Value::Null }
+        Share { volume: Arc::new(LOUDEST.into()), output: Output::Alone }
     }
 }
 
@@ -68,6 +91,11 @@ fn sound(codec: Codec, channels: u8, rate: u32) -> (&'static str, Option<(&'stat
 /// What it fails with for MPEG-2, which webOS 5.6.2's player has no name for when it's an app that feeds it.
 pub const CANT: &str = "this channel's picture is MPEG-2, which the TV can't play from an app";
 
+/// What it fails with when the TV has given its decoders to another channel, as there are only so many.
+pub const TAKEN: &str = "the TV can't decode both of these channels at once";
+/// Part of what the player says then.
+const BY_POLICY: &str = "released by policy";
+
 /// What the player wants to know before it takes a stream. `None` for video it can't take.
 ///
 /// On webOS 5.6.2 the picture starts 0.45 to 0.5 seconds after the first data. Only the kind of
@@ -102,8 +130,16 @@ fn payload(format: &Format, app: &str, window: &str, share: &Share) -> Option<Va
             contents[key] = value;
         }
     }
-    // The TV sets this much of its decoders aside.
-    let (width, height) = if share.alone { (3840, 2160) } else { (picture.width, picture.height) };
+    // The TV sets this much of its decoders aside. One on its own might turn into any size, but two only
+    // fit if they ask for no more than they need.
+    let (width, height, frames) = match share.output {
+        Output::Alone => (3840, 2160, 60),
+        _ => (
+            picture.width,
+            picture.height,
+            picture.rate.map_or(60, |(frames, seconds)| frames.div_ceil(seconds.max(1))),
+        ),
+    };
     let mut all = json!({ "args": [{
         "mediaTransportType": "BUFFERSTREAM",
         "option": {
@@ -112,7 +148,7 @@ fn payload(format: &Format, app: &str, window: &str, share: &Share) -> Option<Va
             "needAudio": format.audio.is_some(),
             "queryPosition": false,
             "transmission": { "contentsType": "LIVE" },
-            "adaptiveStreaming": { "maxWidth": width, "maxHeight": height, "maxFrameRate": 60 },
+            "adaptiveStreaming": { "maxWidth": width, "maxHeight": height, "maxFrameRate": frames },
             "externalStreamingInfo": {
                 "contents": contents,
                 "streamQualityInfo": true,
@@ -130,8 +166,11 @@ fn payload(format: &Format, app: &str, window: &str, share: &Share) -> Option<Va
             },
         },
     }]});
-    for (key, value) in share.extra.as_object().into_iter().flatten() {
-        all["args"][0]["option"][key] = value.clone();
+    if let Some(output) = share.output.name() {
+        let option = &mut all["args"][0]["option"];
+        option["avSink"] = json!({ "videoSink": { "type": output } });
+        // The TV can mix a few sounds that are decoded this way, and otherwise plays Dolby as it is.
+        option["useSoftwareAudioDecoder"] = (!TVS_OWN_SOUND.load(Ordering::Relaxed)).into();
     }
     Some(all)
 }
@@ -169,6 +208,7 @@ impl Decoder for TvDecoder {
     fn load(&mut self, format: &Format, events: Sender<Event>) -> Result<(), String> {
         let payload = payload(format, &self.app, &self.window, &self.share).ok_or(CANT)?;
         self.events = Some(events.clone());
+        let shared = self.share.output != Output::Alone;
         self.starfish.load(&payload.to_string(), move |event| {
             let _ = events.send(match event {
                 starfish::Event::Loaded => Event::Loaded,
@@ -176,6 +216,7 @@ impl Decoder for TvDecoder {
                 starfish::Event::At(time) => Event::At(time),
                 starfish::Event::Shown(more) => Event::Shown(more),
                 starfish::Event::Buffer => return,
+                starfish::Event::Failed(why) if why.contains(BY_POLICY) && shared => Event::Failed(TAKEN.into()),
                 starfish::Event::Failed(why) => Event::Failed(why),
                 starfish::Event::Dropped(more) => Event::Dropped(more),
                 starfish::Event::Other { kind, number, text } => Event::Said(format!("news {kind}: {number} {text}")),
@@ -195,10 +236,9 @@ impl Decoder for TvDecoder {
         let volume = self.share.volume.load(Ordering::Relaxed);
         if volume != self.volume {
             self.volume = volume;
-            if !self.starfish.set_volume(volume)
-                && let Some(events) = &self.events
-            {
-                let _ = events.send(Event::Said(format!("its volume wouldn't go to {volume}")));
+            let went = if self.starfish.set_volume(volume) { "is" } else { "wouldn't go to" };
+            if let Some(events) = &self.events {
+                let _ = events.send(Event::Said(format!("its volume {went} {volume}")));
             }
         }
         let kind = if kind == Kind::Video { 1 } else { 2 };
@@ -296,9 +336,19 @@ mod tests {
         assert_eq!(contents["codec"]["audio"], "AC3");
 
         format.audio = None;
+        format.picture = Picture { width: 1280, height: 720, rate: Some((30_000, 1001)), ..Picture::default() };
         let said = payload(&format, "app", "w", &Share::default()).unwrap();
         assert_eq!(said["args"][0]["option"]["needAudio"], false);
         assert_eq!(hdr(&format), None);
+
+        // Sharing the TV, it asks for no more than it needs.
+        let option = |share: &Share| payload(&format, "app", "w", share).unwrap()["args"][0]["option"].clone();
+        let most = json!({ "maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60 });
+        assert_eq!(option(&Share::default())["adaptiveStreaming"], most);
+        assert_eq!(option(&Share::default())["avSink"], Value::Null);
+        let sub = option(&Share { output: Output::Sub, ..Share::default() });
+        assert_eq!(sub["adaptiveStreaming"], json!({ "maxWidth": 1280, "maxHeight": 720, "maxFrameRate": 30 }));
+        assert_eq!(sub["avSink"]["videoSink"]["type"], "sub_video");
 
         format.video = Codec::Mpeg2;
         assert!(payload(&format, "app", "w", &Share::default()).is_none());

@@ -35,6 +35,8 @@ enum Key {
     Circle(i32),
     /// A heart this wide.
     Heart(i32),
+    /// A loudspeaker this wide, and whether its sound's on.
+    Speaker(i32, bool),
 }
 
 /// A text's shapes, where each starts, and how wide it all is, in screen pixels.
@@ -91,6 +93,27 @@ fn cut(area: [f32; 4], texels: [f32; 4], clip: [f32; 4]) -> Option<([f32; 4], [f
     Some(([left, top, width, height], part))
 }
 
+/// What's left of an area this size without the holes in it, in boxes.
+fn around((width, height): (f32, f32), holes: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    let mut edges = vec![0.0, height];
+    edges.extend(holes.iter().flat_map(|[_, y, _, h]| [*y, y + h]));
+    edges.sort_by(f32::total_cmp);
+    let mut out = Vec::new();
+    for band in edges.windows(2).filter(|band| band[1] > band[0]) {
+        let (top, tall) = (band[0], band[1] - band[0]);
+        let mut across: Vec<_> = holes.iter().filter(|[_, y, _, h]| *y <= top && y + h >= band[1]).collect();
+        across.sort_by(|a, b| a[0].total_cmp(&b[0]));
+        let mut left = 0.0;
+        for [x, _, w, _] in across {
+            out.push([left, top, x - left, tall]);
+            left = x + w;
+        }
+        out.push([left, top, width - left, tall]);
+    }
+    out.retain(|[_, _, w, h]| *w > 0.0 && *h > 0.0);
+    out
+}
+
 fn shader(gl: &Gl, kind: c_uint, source: &CStr) -> Result<c_uint, String> {
     // SAFETY: the source is a C string, and the message buffer's size is passed with it.
     unsafe {
@@ -119,14 +142,19 @@ fn circle(radius: i32) -> Drawn {
     Drawn { width: side, height: side, left: 0, top: 0, pixels: (0..side * side).map(pixel).collect() }
 }
 
-/// A heart from its usual equation, with the edges smoothed.
+/// A heart from its usual equation.
 fn heart(side: i32) -> Drawn {
-    let side = side as usize;
     let inside = |x: f32, y: f32| {
         let (x, y) = (x * 2.4 - 1.2, 1.22 - y * 2.4);
         let round = x * x + y * y - 1.0;
         round * round * round - x * x * y * y * y <= 0.0
     };
+    shape(side, inside)
+}
+
+/// What's inside a shape, in a square from 0 to 1 each way, with the edges smoothed.
+fn shape(side: i32, inside: impl Fn(f32, f32) -> bool) -> Drawn {
+    let side = side as usize;
     let pixel = |i: usize| {
         let covered = (0..16).filter(|part| {
             let within = |place: usize, part: usize| (place as f32 + (part as f32 + 0.5) / 4.0) / side as f32;
@@ -135,6 +163,21 @@ fn heart(side: i32) -> Drawn {
         (covered.count() * 255 / 16) as u8
     };
     Drawn { width: side, height: side, left: 0, top: 0, pixels: (0..side * side).map(pixel).collect() }
+}
+
+/// A loudspeaker, with sound coming from it or crossed out.
+fn speaker(side: i32, on: bool) -> Drawn {
+    let inside = |x: f32, y: f32| {
+        let up = (y - 0.5).abs();
+        let cone = (0.04..0.26).contains(&x) && up < 0.15 || (0.22..0.5).contains(&x) && up < 0.12 + (x - 0.22) * 1.0;
+        let from = (x - 0.46).hypot(y - 0.5);
+        let ahead = x > 0.46 && up < (x - 0.46) * 1.2;
+        let waves = ahead && [0.24, 0.42].iter().any(|at: &f32| (from - at).abs() < 0.045);
+        let (cx, cy) = ((x - 0.78).abs(), up);
+        let cross = cx < 0.16 && cy < 0.16 && (cx - cy).abs() < 0.055;
+        cone || if on { waves } else { cross }
+    };
+    shape(side, inside)
 }
 
 fn letter(fonts: &Fonts, shape: Shape, size: f32) -> Option<Drawn> {
@@ -274,6 +317,11 @@ impl Canvas {
         self.shade(area, colour, colour);
     }
 
+    /// Fills the whole screen but for these, which don't overlap.
+    pub fn fill_around(&mut self, holes: &[[f32; 4]], colour: Colour) {
+        around(LAYOUT, holes).into_iter().for_each(|area| self.fill(area, colour));
+    }
+
     /// A box with round corners.
     pub fn round(&mut self, area: [f32; 4], radius: f32, colour: Colour) {
         let [x, y, w, h] = self.place(area);
@@ -305,9 +353,26 @@ impl Canvas {
 
     /// A heart that fills a square of this size.
     pub fn heart(&mut self, x: f32, y: f32, size: f32, colour: Colour) {
+        self.square(x, y, size, colour, Key::Heart, heart);
+    }
+
+    /// A loudspeaker in a square of this size, with its sound on or off.
+    pub fn speaker(&mut self, x: f32, y: f32, size: f32, on: bool, colour: Colour) {
+        self.square(x, y, size, colour, |side| Key::Speaker(side, on), |side| speaker(side, on));
+    }
+
+    fn square(
+        &mut self,
+        x: f32,
+        y: f32,
+        size: f32,
+        colour: Colour,
+        key: impl Fn(i32) -> Key,
+        draw: impl Fn(i32) -> Drawn,
+    ) {
         let [x, y, ..] = self.place([x, y, 0.0, 0.0]);
         let side = (size * self.scale()).round().max(1.0);
-        if let Some(place) = self.atlas.get(Key::Heart(side as i32), || Some(heart(side as i32))) {
+        if let Some(place) = self.atlas.get(key(side as i32), || Some(draw(side as i32))) {
             self.quad([x, y, side, side], [place.x as f32, place.y as f32, side, side], colour, colour);
         }
     }
@@ -505,5 +570,27 @@ mod tests {
         let at = |x: usize, y: usize| heart.pixels[y * 24 + x];
         assert_eq!((at(12, 0), at(7, 3), at(17, 3), at(12, 12)), (0, 255, 255, 255));
         assert!(at(12, 21) > 0 && at(2, 21) == 0 && at(21, 21) == 0);
+    }
+
+    #[test]
+    fn a_loudspeaker_shows_whether_it_can_be_heard() {
+        let at = |on, x: usize, y: usize| speaker(40, on).pixels[y * 40 + x];
+        assert!([true, false].iter().all(|on| at(*on, 14, 20) == 255 && at(*on, 2, 2) == 0));
+        // Its nearest wave, and the middle of the cross.
+        assert_eq!((at(true, 28, 20), at(false, 31, 20)), (255, 255));
+        assert_eq!((at(true, 31, 20), at(false, 31, 14)), (0, 0));
+    }
+
+    #[test]
+    fn everything_around_the_holes_is_filled_once() {
+        let holes = [[10.0, 20.0, 30.0, 40.0], [50.0, 30.0, 40.0, 10.0]];
+        for holes in [&holes[..], &holes[..1], &[]] {
+            let areas = around((100.0, 100.0), holes);
+            for (x, y) in (0..100).flat_map(|x| (0..100).map(move |y| (x as f32 + 0.5, y as f32 + 0.5))) {
+                let within = |[l, t, w, h]: &&[f32; 4]| (*l..l + w).contains(&x) && (*t..t + h).contains(&y);
+                let expected = usize::from(!holes.iter().any(|hole| within(&hole)));
+                assert_eq!(areas.iter().filter(within).count(), expected, "{x} {y}");
+            }
+        }
     }
 }

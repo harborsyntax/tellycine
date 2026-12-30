@@ -170,6 +170,13 @@ What the GX (webOS 5.6.2) did in a test with four clips at 50 pictures a second:
 - **A third and fourth** would have to be decoded by the processor. That hasn't been tried, and it's unlikely to keep up with HD at 50 pictures a second.
 - **Sound:** the TV has two sound decoders, and five channels in its mixer for sound that's decoded by software (`useSoftwareAudioDecoder`). Two sounds at once, and their volumes, still have to be tried with main and sub.
 
+**Multi-view** is built for two on that basis, with the Android app's layouts and options. It hasn't been on the TV yet.
+
+- **Starting it opens the first channel again,** for the main output and with only the decoders it needs, as one alone sets nearly all of them aside. The second waits for that. Until the second has been picked, the first plays on.
+- **Leaving it** doesn't open the channel again if it's on the main output with stereo sound. One on the sub output has to be.
+- **A channel that fails** is tried three more times, then left until it's asked for, as opening it for ever could cost the other its connection. If the TV gives one's decoders to the other, it isn't tried again by itself.
+- **To find out on the TV:** whether both sounds are heard, whether the volumes work, and how the sub output's picture looks when it's the big one. The app can be opened with `tv sound` to compare the TV's own sound decoders, until that's settled.
+
 ## Testing on the TV
 
 Builds are made in the cloud and installed from a PC on the same network as the TV:

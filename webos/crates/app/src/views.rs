@@ -86,8 +86,17 @@ struct GuideShown {
     /// Where the highlight is, in time.
     when: i64,
     rows: Vec<(Row, Option<Schedule>)>,
-    /// Said where the picture would be.
-    trouble: Option<String>,
+    pictures: Vec<Picture>,
+    /// What OK does, if it isn't what it usually does.
+    hint: Option<String>,
+}
+
+/// A picture that shows through the guide.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picture {
+    pub area: [f32; 4],
+    /// Said where it would be, if something's wrong with it.
+    pub trouble: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -184,8 +193,8 @@ fn line(choice: Choice, list: List, w: World) -> (String, String, bool) {
 }
 
 impl Shown {
-    /// `trouble` is what's wrong with the picture, if anything is.
-    pub fn of(browse: &Browse, w: World, trouble: Option<String>) -> Shown {
+    /// `pictures` are for the guide, and so is `hint`: what OK does there, if it isn't what it usually does.
+    pub fn of(browse: &Browse, w: World, pictures: Vec<Picture>, hint: Option<String>) -> Shown {
         let mut out = Shown::default();
         if !browse.is_open() {
             return out;
@@ -235,7 +244,8 @@ impl Shown {
                     time: w.time - w.time.rem_euclid(5),
                     when: browse.when(w) - browse.when(w).rem_euclid(5),
                     rows: rows.map(|(row, channel)| (row, w.guide.of(channel).cloned())).collect(),
-                    trouble,
+                    pictures,
+                    hint,
                 });
             }
             None => {}
@@ -378,7 +388,12 @@ impl MenuShown {
 fn option(item: Item, channel: usize, w: World) -> String {
     let sound = |which: Option<usize>| which.and_then(|which| w.sounds.get(which)).map_or("", String::as_str);
     match item {
+        Item::Watch if w.picking => "Show in multi-view".into(),
         Item::Watch => "Watch this channel".into(),
+        Item::Multi => match w.watching.filter(|watching| *watching != channel).and_then(|at| w.channels.get(at)) {
+            Some(watching) => format!("Multi-view with {}", watching.name),
+            None => "Multi-view".into(),
+        },
         Item::Favourite if w.channels.is_favourite(channel) => "Remove from favourites".into(),
         Item::Favourite => "Add to favourites".into(),
         Item::Sounds => format!("Sound: {}", sound(w.sound)),
@@ -432,19 +447,18 @@ impl GuideShown {
     }
 
     fn draw(&self, canvas: &mut Canvas) {
-        // Around the picture, which shows through.
-        let [x, y, w, h] = MINI;
-        canvas.fill([0.0, 0.0, 1920.0, y], SOLID);
-        canvas.fill([0.0, y, x, h], SOLID);
-        canvas.fill([x + w, y, 1920.0 - x - w, h], SOLID);
-        canvas.fill([0.0, y + h, 1920.0, 1080.0 - y - h], SOLID);
-        if let Some(trouble) = &self.trouble {
-            canvas.fill(MINI, [0.0, 0.0, 0.0, 1.0]);
-            for (i, line) in canvas.wrap(TINY, trouble, w - 60.0, 4).iter().enumerate() {
-                canvas.text(x + 30.0, y + 60.0 + i as f32 * 32.0, TINY, ACCENT, line);
+        // Around the pictures, which show through.
+        let holes: Vec<[f32; 4]> = self.pictures.iter().map(|picture| picture.area).collect();
+        canvas.fill_around(&holes, SOLID);
+        for Picture { area: [x, y, w, h], trouble } in &self.pictures {
+            let Some(trouble) = trouble else { continue };
+            canvas.fill([*x, *y, *w, *h], [0.0, 0.0, 0.0, 1.0]);
+            let margin = w / 16.0;
+            for (i, line) in canvas.wrap(TINY, trouble, w - margin * 2.0, 4).iter().enumerate() {
+                canvas.text(x + margin, y + margin + 26.0 + i as f32 * 30.0, TINY, ACCENT, line);
             }
         }
-        self.draw_header(canvas, x - 48.0);
+        self.draw_header(canvas, MINI[0] - 48.0);
 
         // Times.
         let list = canvas.shorten(SMALL, &self.list, LANE - LEFT - 40.0);
@@ -506,8 +520,15 @@ impl GuideShown {
         let times = canvas.shorten(SMALL, &self.times, room);
         canvas.text(LEFT, 188.0, SMALL, FAINT, &times);
         let about = self.programme.as_ref().and_then(|p| p.description.as_deref()).unwrap_or_default();
-        for (i, line) in canvas.wrap(SMALL, about, room, 3).iter().enumerate() {
+        let lines = if self.hint.is_some() { 1 } else { 3 };
+        for (i, line) in canvas.wrap(SMALL, about, room, lines).iter().enumerate() {
             canvas.text(LEFT, 230.0 + i as f32 * 34.0, SMALL, TEXT, line);
+        }
+        if let Some(hint) = &self.hint {
+            let hint = canvas.shorten(LARGE, hint, room - 48.0);
+            let width = canvas.width(LARGE, &hint) + 48.0;
+            canvas.round([LEFT, 250.0, width, 56.0], 14.0, ON_NOW);
+            canvas.text(LEFT + 24.0, 288.0, LARGE, TEXT, &hint);
         }
     }
 

@@ -1,6 +1,7 @@
 //! What's drawn over the picture: the channel banner, numbers as they're typed, and messages.
 
 use crate::look::{ACCENT, BACK, BLUE, CHIP, CLEAR, FAINT, LEFT, ON_NOW, RIGHT, SOLID, TEXT};
+use crate::multi_view::MultiShown;
 use crate::nerds;
 use crate::settings_view::SettingsShown;
 use crate::views::Shown;
@@ -43,6 +44,8 @@ pub struct Banner {
 pub struct Screen {
     /// The channel list or the guide.
     pub browse: Shown,
+    /// Two channels at once.
+    pub multi: Option<MultiShown>,
     pub banner: Option<Banner>,
     pub typed: Option<(String, Option<String>)>,
     pub message: Option<String>,
@@ -55,6 +58,9 @@ pub struct Screen {
 
 impl Screen {
     pub fn draw(&self, canvas: &mut Canvas) {
+        if let Some(multi) = &self.multi {
+            multi.draw(canvas);
+        }
         self.browse.draw(canvas);
         if let Some((title, more)) = &self.notice {
             canvas.fill([0.0, 0.0, 1920.0, 1080.0], SOLID);

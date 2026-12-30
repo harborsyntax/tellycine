@@ -1,6 +1,6 @@
 # Tellycine for LG webOS
 
-A native Live TV app for rooted LG TVs, written in Rust, with a focus on speed. It plays channels, with a guide, a channel list, categories and favourites, and playlists are added from a phone. The [plan](PLAN.md) has how it's made and what's been measured.
+A native Live TV app for rooted LG TVs, written in Rust, with a focus on speed. It plays channels, with a guide, a channel list, categories and favourites, two channels at once in multi-view, and playlists are added from a phone. The [plan](PLAN.md) has how it's made and what's been measured.
 
 ## Installing
 You need a [rooted](https://www.webosbrew.org/rooting/) LG TV, and a computer on the same network that can log in to it as `root` over SSH with a key. It's been tried on an OLED GX (2020) with webOS 5.6. On Windows, run these in Git Bash:
@@ -48,7 +48,7 @@ With its own guide = http://example.com:8080 me secret http://example.com/guide.
 | Right | Guide | Later programme. From the channel list, the guide |
 | Guide | Guide | Back to the picture. From the channel list, the guide |
 | OK | Shows or hides the banner | Watches the channel, or says what's on later |
-| OK, held | What's on, favourites, sound track, stats and settings | What's on, and favourites |
+| OK, held | What's on, favourites, multi-view, sound track, stats and settings | What's on, favourites and multi-view |
 | Numbers | Goes to that channel, after a pause or OK | The same |
 | Blue | Back to the previous channel | |
 | Back | Closes the banner, then opens the guide | Categories, then twice to leave. Closes the channel list |
@@ -59,6 +59,18 @@ The categories start with the playlists, if there's more than one. Choose one fo
 A sound track is remembered for its channel.
 
 The pointer works too: it highlights, a click is OK, and the wheel goes up and down.
+
+## Multi-view
+Two channels at once, from the same playlist or different ones. Two is as many as the TV has room for.
+
+- **Start it** by holding OK while watching and choosing **Multi-view**, then picking the other channel in the guide. Or hold OK on a channel in the guide or channel list, and choose **Multi-view with** the one that's on. Back leaves the guide without changing anything.
+- **Arrows** move between the channels, and **OK** opens the highlighted one's options. The names and the highlight fade after a few seconds, and any key brings them back.
+- **Sound** is on or off for each, so both can be heard, and **Volume** goes from 10 to 100%. **Only this channel's sound** turns the other's off. The first channel starts with its sound on, and the second with it off.
+- **Layout:** **Side by side**, **Side column** (one big, with the other small beside it) or **Bottom row** (with it below). **Enlarge** makes the small one big. The layout is remembered.
+- **Change channel** (or the Guide key) opens the guide to pick another in its place. **Remove from multi-view** leaves room to add one.
+- **Back** goes on with the channel that's heard, and **Watch full screen** with the one you choose.
+
+Each channel is a connection to its provider. When a playlist only allows one at a time, both can't come from it. Two channels up to full HD should always fit, but the TV may not have room for two in 4K.
 
 ## Building
 On Linux (x86-64), with [rustup](https://rustup.rs), CMake and Python 3:

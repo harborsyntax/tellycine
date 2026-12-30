@@ -1,11 +1,13 @@
 //! Keeps a channel playing: opens it, opens it again if it fails, and knows how it's going.
 
+use crate::decoder::{Output, Share};
 use crate::log;
 use crate::{decoder, languages, lg};
 use platform::window::{VideoWindow, Window};
 use player::{Closing, Format, HLS, News, Session, Stats, Wanted, sound};
 use playlists::address::is_hls;
 use playlists::private::hide;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use stream::http::Source;
 use stream::ts::{Codec, Track};
@@ -14,6 +16,9 @@ use stream::ts::{Codec, Track};
 const WAITS: [u64; 6] = [500, 1000, 2000, 4000, 8000, 15_000];
 /// Playing for this long means a channel works, so the waits start from the shortest again.
 const WORKS: Duration = Duration::from_secs(10);
+/// How many times to open one of two channels again before leaving it to whoever's watching. Some
+/// providers hang up on one of them when they're opened too often.
+const TRIES: usize = 3;
 /// A channel that's opening for longer than this says so.
 const SLOW: Duration = Duration::from_millis(1200);
 
@@ -54,7 +59,10 @@ pub struct Tuner {
     sound_names: Vec<String>,
     sound: Option<usize>,
     session: Option<Session>,
-    closing: Option<Closing>,
+    /// How it shares the TV, which changes with the next channel to be opened.
+    share: Share,
+    /// What has to have closed before another can be decoded.
+    closing: Vec<Closing>,
     state: State,
     /// When the channel was asked for, and when it was last opened.
     asked: Instant,
@@ -62,6 +70,8 @@ pub struct Tuner {
     playing_since: Option<Instant>,
     tries: usize,
     retry: Option<Instant>,
+    /// It's stopped trying.
+    given_up: bool,
     /// It turned out to be HLS, whatever its address.
     hls: bool,
     /// Its sound came after it had started without, so it's been opened again for that. Once is enough.
@@ -122,7 +132,7 @@ fn fit(picture: (i32, i32), window: (i32, i32)) -> [i32; 4] {
 }
 
 impl Tuner {
-    pub fn new(window: &Window, app: &str) -> Tuner {
+    pub fn new(window: &Window, app: &str, output: Output) -> Tuner {
         let video = window.open_video().map_err(|e| log!("{e}")).ok();
         let now = Instant::now();
         let tuner = Tuner {
@@ -135,13 +145,15 @@ impl Tuner {
             sound_names: Vec::new(),
             sound: None,
             session: None,
-            closing: None,
+            share: Share { output, ..Share::default() },
+            closing: Vec::new(),
             state: State::Off,
             asked: now,
             opened: now,
             playing_since: None,
             tries: 0,
             retry: None,
+            given_up: false,
             hls: false,
             sound_came: false,
             silent: false,
@@ -158,8 +170,34 @@ impl Tuner {
 
     /// Moves the picture to this part of the window.
     pub fn set_area(&mut self, window: &Window, area: Area) {
-        self.area = area;
-        self.place(window);
+        if self.area != area {
+            self.area = area;
+            self.place(window);
+        }
+    }
+
+    pub fn area(&self) -> Area {
+        self.area
+    }
+
+    /// Which of the TV's outputs the next channel's picture goes to.
+    pub fn set_output(&mut self, output: Output) {
+        self.share.output = output;
+    }
+
+    /// How loud it is, up to `LOUDEST`, from now on.
+    pub fn set_volume(&self, volume: u8) {
+        self.share.volume.store(volume, Ordering::Relaxed);
+    }
+
+    /// What's still letting go of the TV's decoder, for another to wait for.
+    pub fn closing(&self) -> &[Closing] {
+        &self.closing
+    }
+
+    /// Has the next channel wait for these to have closed too.
+    pub fn wait_for(&mut self, others: &[Closing]) {
+        self.closing.extend_from_slice(others);
     }
 
     /// Puts the picture where it goes, when it or the window changes.
@@ -199,43 +237,49 @@ impl Tuner {
     fn start(&mut self) {
         self.close();
         (self.retry, self.playing_since, self.format) = (None, None, None);
-        (self.dropped, self.said, self.fed, self.picture) = (false, 0, 0, None);
+        (self.dropped, self.given_up, self.said, self.fed, self.picture) = (false, false, 0, 0, None);
         self.opened = Instant::now();
         let window = self.video.as_ref().map(VideoWindow::id).unwrap_or_default();
-        let (app, source, after) = (self.app.clone(), self.source.clone(), self.closing.take());
+        // They're kept, for another that's opened now to wait for too.
+        self.closing.retain(|closing| !closing.is_over());
+        let (app, source, after) = (self.app.clone(), self.source.clone(), self.closing.clone());
+        let share = self.share.clone();
         let wanted = match &self.chosen {
             _ if self.silent => Wanted::Nothing,
             Some(key) => Wanted::Like(key.clone()),
             None => Wanted::Usual,
         };
         self.session = Some(if self.hls {
-            Session::start(move |closer, tell| lg::play(&source.address, &app, &window, after, closer, tell))
+            Session::start(move |closer, tell| lg::play(&source.address, &app, &window, &share, &after, closer, tell))
         } else {
-            Session::open(source, wanted, move || decoder::open(app, window, decoder::Share::default()), after)
+            Session::open(source, wanted, move || decoder::open(app, window, share), after)
         });
     }
 
     fn close(&mut self) {
         if let Some(session) = self.session.take() {
-            self.closing = Some(session.close());
+            self.closing.push(session.close());
         }
     }
 
     /// Leaves nothing playing.
     pub fn stop(&mut self) {
         self.close();
-        (self.state, self.retry) = (State::Off, None);
+        (self.state, self.retry, self.given_up) = (State::Off, None, false);
     }
 
     /// Stops, and waits until the TV has its decoder back.
     pub fn finish(mut self, window: &Window) {
         self.stop();
-        if let Some(closing) = self.closing.take() {
-            closing.wait();
-        }
+        self.closing.iter().for_each(Closing::wait);
         if let Some(video) = self.video.take() {
             window.close_video(video);
         }
+    }
+
+    /// Whether everything it's had open has closed, so `finish` won't take any time.
+    pub fn is_over(&self) -> bool {
+        self.session.is_none() && self.closing.iter().all(Closing::is_over)
     }
 
     /// Drops the connection, for testing.
@@ -248,6 +292,8 @@ impl Tuner {
     /// Takes what's happened since last time.
     pub fn update(&mut self, window: &Window, now: Instant) -> Option<Change> {
         let mut change = None;
+        // Which of two it is, for the log.
+        let tag = if self.share.output == Output::Sub { "sub: " } else { "" };
         while let Some(told) = self.session.as_ref().and_then(Session::next) {
             let after = told.at.saturating_duration_since(self.asked).as_millis();
             match told.news {
@@ -256,39 +302,39 @@ impl Tuner {
                     self.said += 1;
                     if self.said <= 200 {
                         let step: String = hide(&step, &self.source.address).chars().take(700).collect();
-                        log!("  {after} ms {step}");
+                        log!("  {tag}{after} ms {step}");
                     }
                 }
                 News::Sounds(tracks, playing) => {
                     let names: Vec<String> = tracks.iter().map(sound::key).collect();
-                    log!("  {after} ms sound: {} of {}", playing.map_or(0, |i| i + 1), names.join(", "));
+                    log!("  {tag}{after} ms sound: {} of {}", playing.map_or(0, |i| i + 1), names.join(", "));
                     self.sound_names = languages::names(&tracks);
                     (self.sounds, self.sound) = (tracks, playing);
                 }
                 News::Format(format) => {
-                    log!("  {after} ms format: {format:?}");
+                    log!("  {tag}{after} ms format: {format:?}");
                     self.format = Some(format);
                     self.place(window);
                 }
                 News::SoundCame => {
-                    log!("  {after} ms its sound has come");
+                    log!("  {tag}{after} ms its sound has come");
                     if !std::mem::replace(&mut self.sound_came, true) {
                         self.state = State::Opening;
                         self.start();
                     }
                 }
                 News::SoundStuck => {
-                    log!("  {after} ms it won't start with its sound, so it's opened without");
+                    log!("  {tag}{after} ms it won't start with its sound, so it's opened without");
                     self.silent = true;
                     self.start();
                 }
                 News::Fed => {
-                    log!("  {after} ms first data fed");
+                    log!("  {tag}{after} ms first data fed");
                     self.fed = after;
                 }
-                News::Playing => log!("  {after} ms playing"),
+                News::Playing => log!("  {tag}{after} ms playing"),
                 News::Shown => {
-                    log!("  {after} ms first picture shown");
+                    log!("  {tag}{after} ms first picture shown");
                     let decoding = after.saturating_sub(self.fed);
                     self.picture = Some(Duration::from_millis(after as u64));
                     self.summary = format!("picture after {after} ms ({decoding} decoding)");
@@ -297,39 +343,43 @@ impl Tuner {
                     change = Some(Change::Picture);
                 }
                 News::Dropped(why) => {
-                    log!("  {after} ms connection lost: {}", hide(&why, &self.source.address));
+                    log!("  {tag}{after} ms connection lost: {}", hide(&why, &self.source.address));
                     self.dropped = true;
                 }
                 News::Resumed(gap) => {
-                    log!("  {after} ms connected again after {} ms", gap.as_millis());
+                    log!("  {tag}{after} ms connected again after {} ms", gap.as_millis());
                     self.dropped = false;
                 }
                 News::Stalled => {
-                    log!("  {after} ms picture stopped");
+                    log!("  {tag}{after} ms picture stopped");
                     self.state = State::Stalled;
                     change = Some(Change::Trouble);
                 }
                 News::Moving => {
-                    log!("  {after} ms picture moving again");
+                    log!("  {tag}{after} ms picture moving again");
                     self.state = State::Playing;
                     change = Some(Change::Picture);
                 }
                 News::Failed(why) if why == HLS && !self.hls => {
-                    log!("  {after} ms it's HLS: on to LG's player");
+                    log!("  {tag}{after} ms it's HLS: on to LG's player");
                     self.hls = true;
                     self.start();
                 }
                 News::Failed(why) => {
                     let why = hide(&why, &self.source.address);
-                    log!("  {after} ms FAILED {why}");
+                    log!("  {tag}{after} ms FAILED {why}");
                     if self.playing_since.is_some_and(|since| now - since > WORKS) {
                         self.tries = 0;
                     }
                     if self.playing_since.is_none() {
                         self.summary = format!("failed: {why}");
                     }
-                    // Trying again won't change what the TV can play.
-                    if why != decoder::CANT {
+                    // Trying again won't change what the TV can play. When it's given one channel's decoder to
+                    // another, that would only take it back.
+                    let shared = self.share.output != Output::Alone;
+                    let over = why == decoder::CANT || shared && (why == decoder::TAKEN || self.tries >= TRIES);
+                    self.given_up = over;
+                    if !over {
                         self.retry = Some(now + Duration::from_millis(WAITS[self.tries.min(WAITS.len() - 1)]));
                         self.tries += 1;
                     }
@@ -339,7 +389,7 @@ impl Tuner {
             }
         }
         if self.retry.is_some_and(|at| now >= at) {
-            log!("  opening it again");
+            log!("  {tag}opening it again");
             self.start();
         }
         change
@@ -366,9 +416,21 @@ impl Tuner {
             State::Opening => (now - self.asked > SLOW).then(|| "Connecting…".into()),
             State::Stalled if self.dropped => Some("Reconnecting…".into()),
             State::Stalled => Some("Waiting for the stream…".into()),
-            State::Failed(why) if why == decoder::CANT => Some(format!("{}.", explain(why))),
+            State::Failed(why) if self.given_up => Some(format!("{}.", explain(why))),
             State::Failed(why) => Some(format!("{}. Trying again…", explain(why))),
         }
+    }
+
+    /// Whether it's stopped trying to play its channel.
+    pub fn given_up(&self) -> bool {
+        self.given_up
+    }
+
+    /// Whether it can go on as it is with the TV to itself. In surround sound it's better opened again,
+    /// as it's been made into stereo, or decoded here at least.
+    pub fn goes_on(&self) -> bool {
+        let stereo = |format: &Format| format.audio.is_none_or(|(_, sound)| sound.channels <= 2);
+        self.share.output != Output::Sub && self.playing() && !self.dropped && self.format.as_ref().is_some_and(stereo)
     }
 
     /// The names of the sound tracks there are, and which is playing.

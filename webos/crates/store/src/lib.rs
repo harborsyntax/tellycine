@@ -12,6 +12,7 @@ use playlists::xtream::Login;
 use refresh::Fetched;
 pub use rusqlite::Result;
 use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 use stream::http::Source;
@@ -113,6 +114,8 @@ pub struct Playlist {
     pub refreshed: Option<i64>,
     /// Links to the guides to use: the ones given with it, the provider's own, or both.
     pub guides: Vec<String>,
+    /// How many channels its provider allows at once, if it says.
+    pub connections: Option<i64>,
 }
 
 /// How a playlist's doing.
@@ -137,6 +140,7 @@ impl Playlist {
             login: named.login.clone(),
             refreshed: None,
             guides: named.guides.clone(),
+            connections: None,
         }
     }
 
@@ -186,6 +190,8 @@ pub struct Lineup {
     pub channels: Vec<Channel>,
     /// How many channels are in categories that aren't shown.
     pub hidden: usize,
+    /// How many channels a playlist's provider allows at once, by the playlist's id, for those that say.
+    pub connections: HashMap<i64, i64>,
 }
 
 pub struct Store(Connection);
@@ -308,7 +314,7 @@ impl Store {
     pub fn playlists(&self) -> Result<Vec<Playlist>> {
         let mut query = self.0.prepare(
             "SELECT id, name, address, username, password, refreshed,
-                 iif(own_guides = '', guides, own_guides || iif(combine, char(10) || guides, ''))
+                 iif(own_guides = '', guides, own_guides || iif(combine, char(10) || guides, '')), connections
              FROM playlists ORDER BY position",
         )?;
         let rows = query.query_map([], |row| {
@@ -319,6 +325,8 @@ impl Store {
                 login: row.get::<_, Option<String>>(3)?.zip(row.get(4)?),
                 refreshed: row.get(5)?,
                 guides: row.get::<_, String>(6)?.lines().map(str::to_owned).collect(),
+                // Some say 0 for as many as you like.
+                connections: row.get::<_, Option<i64>>(7)?.filter(|most| *most > 0),
             })
         })?;
         rows.collect()
@@ -409,6 +417,7 @@ impl Store {
             }
             let all: usize = count.query_row([playlist.id], |row| row.get(0))?;
             out.hidden += all - (out.channels.len() - before);
+            out.connections.extend(playlist.connections.map(|most| (playlist.id, most)));
             out.playlists.push((playlist.id, playlist.name));
         }
         Ok(out)

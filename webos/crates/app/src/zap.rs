@@ -19,6 +19,8 @@ const AFTER_PICTURE: Duration = Duration::from_secs(3);
 const FADE: Duration = Duration::from_millis(200);
 /// How long there is to press Back again to leave, and how long other messages stay.
 const MESSAGE: Duration = Duration::from_secs(2);
+/// Long ones stay for this long a letter.
+const LETTER: Duration = Duration::from_millis(65);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
@@ -268,7 +270,7 @@ impl Zap {
 
     /// Says something for a moment.
     pub fn say(&mut self, message: &str, now: Instant) {
-        self.message = Some((message.into(), now + MESSAGE));
+        self.message = Some((message.into(), now + MESSAGE.max(LETTER * message.chars().count() as u32)));
     }
 
     /// Whether a key belongs to a number that's being typed.
