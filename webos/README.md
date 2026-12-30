@@ -22,6 +22,7 @@ Later, that's under **Settings**, with everything else about playlists:
 - **Playlists:** how each is doing, **Categories to show**, **Refresh now** and **Remove**. A category without a tick is hidden everywhere: the guide, lists, favourites, and changing channel by number or CH+ and CH−. It stays hidden when the playlist's refreshed, and new categories are shown.
 - **Add from phone.** The page only works while its address is on the TV.
 - **Keep the guide for** 1 to 7 days.
+- **Channel logos** in the guide and the channel list. A channel without one shows its initials.
 - **Start with the TV:** puts the app on the TV's list of inputs, so the TV can come back on to it. Not yet tried on a TV.
 - **Stats for nerds:** the picture, sound, connection and memory, over the picture.
 

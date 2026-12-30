@@ -2,7 +2,7 @@
 
 A native Live TV app for rooted LG TVs, starting with the OLED GX (2020, webOS 5). It lives in `webos/` and is built, versioned and released separately from the Android app.
 
-**Status:** milestones 0 and 1 are done. Milestones 2 and 3 are built and measured, and in use with a full playlist and guide. Milestone 4 is on the TV: playlists have been added from a phone and removed on the TV, and guides of 13 to 31 MB were read while a channel played without dropping a picture. Sound that's MPEG plays too. Playlists to choose from in the guide, sorting, filtering, hiding categories and holding Back to go back to the picture are on it too: the TV gives the app a held Back as its Exit key once it's asked to. Still to try there are choosing between sound tracks, starting with the TV, and a run of more than 12 minutes. Milestone 5 is version 0.1.0.
+**Status:** milestones 0 and 1 are done. Milestones 2 and 3 are built and measured, and in use with a full playlist and guide. Milestone 4 is on the TV: playlists have been added from a phone and removed on the TV, and guides of 13 to 31 MB were read while a channel played without dropping a picture. Sound that's MPEG plays too. Playlists to choose from in the guide, sorting, filtering, hiding categories and holding Back to go back to the picture are on it too: the TV gives the app a held Back as its Exit key once it's asked to. A channel has played for an hour without dropping a picture. Still to try there are choosing between sound tracks, and starting with the TV. Milestone 5 is version 0.1.0. After it come [channel logos](#channel-logos) and [several channels at once](#several-channels-at-once).
 
 **The GX it's tested on:** webOS 5.6.2 (build 5.6.2-21, firmware 04.64.00), rooted, board O20. Linux 4.4 on 64-bit ARM with 32-bit programs, C library 2.28, and 2.6 GB of memory with about 560 MB free. So memory matters: other apps have most of it.
 
@@ -146,6 +146,29 @@ Each one ends with something to try on the TV. The riskiest parts come first.
 | **3. Guide** | Guide import, grid, channel list, categories, favourites | Scrolls at 60 fps with a channel playing and a guide importing |
 | **4. Everyday use** | Add from phone, settings, automatic refresh, resume, start with the TV (optional) | You can use it for a week without a PC |
 | **5. Release** | CI, IPK on GitHub, docs | 0.1.0 installed from GitHub |
+
+## After the first version
+
+### Channel logos
+
+In the guide and the channel list, with a setting to turn them off. They're fetched in the background, made small once and kept on the TV. On the GX, going through the guide with a channel playing runs at 50 frames a second (its picture rate) with and without them, and no picture was dropped. Of the first 500, 498 loaded.
+
+### Several channels at once
+
+What the GX (webOS 5.6.2) did in a test with four clips at 50 pictures a second:
+
+| Tried | What happened |
+| --- | --- |
+| Two, one asked for as `main_video` and the other as `sub_video` (`option.avSink.videoSink.type`) | **Both play** at 50 a second with none dropped, first pictures after 0.65 s |
+| Two, without saying which | The second takes the first one's place |
+| Three or four | Refused, or one of those playing is stopped |
+| `graphic` | Never starts. It's LG's name for decoding H.264 on the processor |
+| Two, with room for 4K each | Both stop: 4K at 60 takes every HEVC decoder |
+
+- **Two is what the hardware shows.** There are two video outputs, main and sub, and a third picture has nowhere to go.
+- **Decoders are counted too.** There are four: up to 720p takes one, 1080p two, and 4K two to four. So each channel has to ask for its own size, not 4K as one alone does.
+- **A third and fourth** would have to be decoded by the processor, which has no room for HD at 50 pictures a second.
+- **Sound:** the TV has two sound decoders, and five channels in its mixer for sound that's decoded by software (`useSoftwareAudioDecoder`). Two sounds at once, and their volumes, still have to be tried with main and sub.
 
 ## Testing on the TV
 
