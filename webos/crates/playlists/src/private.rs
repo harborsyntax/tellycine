@@ -47,8 +47,8 @@ mod tests {
 
     #[test]
     fn addresses_and_logins_are_taken_out() {
-        let address = "http://tv.example:80/live/james/s3cret/1234.ts";
-        let said = r#"{"uri":"http://tv.example:80/live/james/s3cret/1234.ts","b":"https://other/x y","c":"path james/s3cret","w":1920}"#;
+        let address = "http://tv.example:80/live/viewer/s3cret/1234.ts";
+        let said = r#"{"uri":"http://tv.example:80/live/viewer/s3cret/1234.ts","b":"https://other/x y","c":"path viewer/s3cret","w":1920}"#;
         assert_eq!(
             hide(said, address),
             r#"{"uri":"(address)","b":"(address) y","c":"path (hidden)/(hidden)","w":1920}"#

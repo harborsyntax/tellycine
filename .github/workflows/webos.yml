@@ -110,5 +110,27 @@ jobs:
           NOTES
           mv out/tellycine.ipk "$package"
           sha256sum "$package" > "$package.sha256"
-          gh release create "$tag" "$package" "$package.sha256" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "Tellycine for LG webOS v$version" --notes-file notes.md --latest=false
+          manifest="$(jq -r .id ipk/appinfo.json).manifest.json"
+          tools/manifest.py "$package" "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/download/$tag/$package" "$manifest"
+          gh release create "$tag" "$package" "$package.sha256" "$manifest" --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "Tellycine for LG webOS v$version" --notes-file notes.md --latest=false
+
+      # Homebrew Channel looks for new versions at one address, and "latest" is the Android app's. So
+      # there's a release that only holds the newest version's manifest.
+      - name: Tell Homebrew Channel of the newest version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="webos-v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)"
+          manifest="$(jq -r .id ipk/appinfo.json).manifest.json"
+          if ! gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | grep -qxF "$manifest"; then
+            echo "$tag was released without a manifest; nothing to do."
+            exit 0
+          fi
+          rm -rf newest && gh release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern "$manifest" --dir newest
+          if ! gh release view webos-latest --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            gh release create webos-latest --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest=false \
+              --title "Tellycine for LG webOS: for Homebrew Channel" \
+              --notes "Where webOS Homebrew Channel finds the newest version. To install it yourself, use the newest \`webos-v\` release instead."
+          fi
+          gh release upload webos-latest "newest/$manifest" --repo "$GITHUB_REPOSITORY" --clobber

@@ -8,6 +8,7 @@ use phone::{Answer, Form};
 use platform::device::{self, now};
 use playlists::private::hide;
 use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -84,6 +85,8 @@ enum Save {
 pub struct Library {
     pub store: Store,
     pub file: PathBuf,
+    /// The program's own folder, which files are copied to along with it.
+    beside: PathBuf,
     /// Whether anything's playing, which refreshing gives way to.
     pub playing: Playing,
     updates: (Sender<Update>, Receiver<Update>),
@@ -127,13 +130,45 @@ impl Drop for Reading {
 /// inside, as playlists hold logins.
 fn folder(beside: &Path) -> PathBuf {
     use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
-    let folder = Path::new("/media/developer/app.tellycine.webos");
-    let _ = std::fs::DirBuilder::new().mode(0o700).create(folder);
+    let folder = Path::new("/media/developer").join(crate::ID);
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&folder);
     // Fails if it's someone else's.
-    match std::fs::set_permissions(folder, PermissionsExt::from_mode(0o700)) {
-        Ok(()) => folder.into(),
+    match std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o700)) {
+        Ok(()) => folder,
         Err(_) => beside.into(),
     }
+}
+
+/// It's as well if it was never there.
+fn gone(removed: std::io::Result<()>) -> std::io::Result<()> {
+    removed.or_else(|e| if e.kind() == ErrorKind::NotFound { Ok(()) } else { Err(e) })
+}
+
+/// Removes a folder, even if something's saved in it meanwhile.
+fn remove_folder(folder: &Path) -> std::io::Result<()> {
+    let mut removed = gone(std::fs::remove_dir_all(folder));
+    for _ in 0..10 {
+        if removed.is_ok() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        removed = gone(std::fs::remove_dir_all(folder));
+    }
+    removed
+}
+
+/// Removes what the app keeps from the program's own folder, where it is if there's nowhere better.
+fn remove_own(folder: &Path) -> std::io::Result<()> {
+    let own = |name: &str| {
+        ["tellycine.db", "logos.db", "guide-", "playlist-", "upload-"].iter().any(|start| name.starts_with(start))
+    };
+    for file in std::fs::read_dir(folder)? {
+        let file = file?;
+        if own(&file.file_name().to_string_lossy()) {
+            gone(std::fs::remove_file(file.path()))?;
+        }
+    }
+    Ok(())
 }
 
 /// Channels from a file with one `name = address` a line.
@@ -174,6 +209,7 @@ impl Library {
         let mut library = Library {
             store,
             file,
+            beside: beside.to_owned(),
             playing: Playing::default(),
             updates,
             tried: None,
@@ -375,6 +411,19 @@ impl Library {
     /// Forgets a playlist, its channels and everything that goes with them. New channels follow.
     pub fn remove(&self, playlist: i64) {
         self.save(Save::Remove(playlist));
+    }
+
+    /// Removes everything the app has kept on the TV. The app has to close straight after: anything
+    /// that's still being read finds nowhere to save it, and is stopped by that.
+    pub fn erase(self) -> std::io::Result<()> {
+        let (file, beside) = (self.file.clone(), self.beside.clone());
+        // Closes the database, once what's still to be saved has been.
+        drop(self);
+        let Some(folder) = file.parent().filter(|folder| folder.is_absolute()) else { return Ok(()) };
+        // These hold logins too, and would add their playlists again.
+        let copied = ["playlists.txt", "channels.txt"].map(|name| gone(std::fs::remove_file(beside.join(name))));
+        let kept = if folder == beside { remove_own(folder) } else { remove_folder(folder) };
+        copied.into_iter().chain([kept]).collect()
     }
 
     pub fn has_playlists(&self) -> bool {
@@ -613,6 +662,35 @@ mod tests {
         assert_eq!(names(&open()), ["B"]);
         write("playlists.txt", "C = http://c");
         assert_eq!(names(&open()), ["C", "B"]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn everything_can_be_removed() {
+        let folder = std::env::temp_dir().join(format!("tellycine-erase-{}", std::process::id()));
+        let (beside, own) = (folder.join("program"), folder.join("kept"));
+        // Kept in a folder of its own, and beside the program.
+        for data in [&own, &beside] {
+            [&beside, &own].iter().for_each(|folder| std::fs::create_dir_all(folder).unwrap());
+            for (folder, name) in
+                [(&beside, "tellycine"), (&beside, "icon.png"), (data, "guide-1.db"), (data, "playlist-5.m3u")]
+            {
+                std::fs::write(folder.join(name), "x").unwrap();
+            }
+            std::fs::write(beside.join("playlists.txt"), "A = http://a").unwrap();
+            let file = data.join("tellycine.db");
+            let open = || Library::with(Store::open(&file), file.clone(), &beside).unwrap();
+            let library = open();
+            assert_eq!(library.details().len(), 1);
+            library.remember(DAYS, "7".into());
+            library.erase().unwrap();
+            let mut left: Vec<_> = std::fs::read_dir(&beside).unwrap().map(|f| f.unwrap().file_name()).collect();
+            left.sort();
+            assert_eq!(left, ["icon.png", "tellycine"]);
+            assert_eq!(own.exists(), *data == beside);
+            // Something that was still being read has nowhere to go.
+            assert!(*data == beside || Store::open(&file).is_err());
+        }
         std::fs::remove_dir_all(folder).unwrap();
     }
 

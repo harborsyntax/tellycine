@@ -1,6 +1,6 @@
 {
-  "id": "app.tellycine.webos",
-  "version": "0.2.0",
+  "id": "io.github.harborsyntax.tellycine",
+  "version": "0.3.0",
   "vendor": "Tellycine",
   "type": "native",
   "main": "tellycine",

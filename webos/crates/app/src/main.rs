@@ -36,15 +36,14 @@ use multi::{Layout, Multi};
 use multi_view::MultiShown;
 use nerds::Nerds;
 use phone_page::PhonePage;
+use platform::device;
 use platform::keys::Key;
 use platform::window::{Event, Window, key_name};
-use platform::{device, startup};
 use settings::{Asked, Facts, Page, Settings};
 use settings_view::SettingsShown;
 use std::collections::HashMap;
 use std::process::ExitCode;
 use std::sync::atomic::Ordering;
-use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use tour::{Do, Tour};
 use tuner::{Area, Change, Tuner, WHOLE};
@@ -52,7 +51,7 @@ use ui::{Canvas, Fonts};
 use views::{MINI, Picture, Shown};
 use zap::{Action, Zap};
 
-const ID: &str = "app.tellycine.webos";
+const ID: &str = "io.github.harborsyntax.tellycine";
 const SIZE: (i32, i32) = (1920, 1080);
 
 /// SDL's numbers for the app having gone to the background, and having come back.
@@ -87,7 +86,6 @@ const PREVIOUS: &str = "previous channel";
 const LIST: &str = "last list";
 const SORTING: &str = "sorting";
 const NERDS: &str = "stats for nerds";
-const WITH_TV: &str = "start with the TV";
 const LOGOS: &str = "logos";
 const LAYOUT: &str = "multi-view layout";
 const ON: &str = "on";
@@ -150,6 +148,7 @@ fn run(started: Instant) -> Result<(), String> {
         second: None,
         closing: Vec::new(),
         multi: None,
+        erase: false,
         layout: Layout::read(&setting(LAYOUT).unwrap_or_default()),
         picking: None,
         zap: Zap::new(channels, started),
@@ -157,9 +156,8 @@ fn run(started: Instant) -> Result<(), String> {
         guide: Guide::open(&library.file),
         logos: Logos::open(&library.file.with_file_name("logos.db"), setting(LOGOS).as_deref() != Some(OFF)),
         settings: None,
-        facts: Facts { with_tv: setting(WITH_TV).as_deref() == Some(ON), ..Facts::default() },
+        facts: Facts::default(),
         phone: None,
-        asking: None,
         hiding: false,
         back: None,
         same: None,
@@ -181,10 +179,15 @@ fn run(started: Instant) -> Result<(), String> {
         app.open_settings(Page::Phone, &library);
     }
     let result = app.watch(&mut library, started);
-    let App { window, mut tuner, second, closing, .. } = app;
+    let App { window, mut tuner, second, closing, erase, phone, logos, guide, .. } = app;
     // Both at once, and then each is waited for.
     tuner.stop();
     closing.into_iter().chain(second).chain([tuner]).for_each(|tuner| tuner.finish(&window));
+    if erase {
+        drop((phone, logos, guide));
+        library.erase().map_err(|e| format!("not everything could be removed: {e}"))?;
+        log!("everything that was kept has been removed");
+    }
     result
 }
 
@@ -257,6 +260,8 @@ struct App {
     second: Option<Tuner>,
     closing: Vec<Tuner>,
     multi: Option<Multi>,
+    /// Whether to remove everything that's been kept, which closes the app.
+    erase: bool,
     /// The layout it had last.
     layout: Layout,
     picking: Option<Picking>,
@@ -269,8 +274,6 @@ struct App {
     facts: Facts,
     /// The page for phones, while its address is on screen.
     phone: Option<PhonePage>,
-    /// The TV's been asked to start with the app, or not to.
-    asking: Option<(bool, Receiver<Result<(), String>>)>,
     /// Categories have been hidden or shown since the channels were last read.
     hiding: bool,
     /// Since when Back's been held, if that's still to do something, and until when it's the same press
@@ -664,7 +667,6 @@ impl App {
             nerds: self.nerds.is_some(),
             time: device::now(),
             logos: self.logos.on,
-            with_tv: self.facts.with_tv,
         };
         settings.changed(&self.facts);
     }
@@ -685,7 +687,6 @@ impl App {
                 self.logos.on = on;
                 library.remember(LOGOS, if on { ON } else { OFF }.into());
             }
-            Asked::WithTv(on) => self.asking = Some((on, startup::set(ID, "Tellycine", on))),
             Asked::Nerds(on) => self.show_nerds(on, library),
             Asked::Show(playlist, which, on) => {
                 let chosen = |i: usize| which.is_none_or(|which| which == i);
@@ -701,25 +702,16 @@ impl App {
             }
             Asked::Refresh(playlist) => library.refresh_now(playlist),
             Asked::Remove(playlist) => library.remove(playlist),
+            Asked::Erase => {
+                self.erase = true;
+                return;
+            }
         }
         self.settings_changed(library);
     }
 
     /// Does what's due by now in the settings.
     fn tend_settings(&mut self, library: &mut Library, now: Instant) {
-        if let Some((on, answer)) = &self.asking
-            && let Ok(answer) = answer.try_recv()
-        {
-            log!("starting with the TV {}: {answer:?}", if *on { "on" } else { "off" });
-            match answer {
-                Ok(()) => {
-                    self.facts.with_tv = *on;
-                    library.remember(WITH_TV, if *on { ON } else { OFF }.into());
-                }
-                Err(_) => self.zap.say("The TV didn't allow that", now),
-            }
-            self.asking = None;
-        }
         let choosing = self.settings.as_ref().is_some_and(|settings| matches!(settings.page(), Page::Categories(_)));
         if self.hiding && !choosing {
             self.hiding = false;
@@ -1091,6 +1083,9 @@ impl App {
                     window: size,
                     memory: device::memory_used(),
                 });
+            }
+            if self.erase {
+                return Ok(());
             }
             if self.back.is_some_and(|since| now - since >= HOLD) {
                 log!("Back held for {} ms", HOLD.as_millis());

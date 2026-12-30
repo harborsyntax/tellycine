@@ -24,7 +24,7 @@ else
     shift 3
 fi
 params=${1:+,\"params\":{\"$1\":true\}}
-id=app.tellycine.webos
+id=io.github.harborsyntax.tellycine
 folder=/media/developer/apps/usr/palm/applications/$id
 
 curl -fsSL -o tellycine.ipk "$address"
