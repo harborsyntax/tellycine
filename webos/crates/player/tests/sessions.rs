@@ -156,9 +156,9 @@ fn mpeg_sound_is_decoded_first() {
     let did = did.lock().unwrap();
     let Did::Load(format) = &did[0] else { panic!("{:?}", did[0]) };
     assert_eq!(format.audio, Some((Codec::MpegAudio, Sound { channels: 2, rate: 48_000 })));
-    // A frame is 24 ms, in 1,152 samples for each channel.
+    // It's made into Dolby Digital, whose frames are 32 ms.
     let sound = times(&did, Kind::Audio);
-    assert!(sound.windows(2).all(|w| w[1] - w[0] == 24), "{sound:?}");
+    assert!(sound.windows(2).all(|w| w[1] - w[0] == 32), "{sound:?}");
 }
 
 /// Plays five and a half seconds of a stream whose sound only starts this far through it. Gives the

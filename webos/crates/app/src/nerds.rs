@@ -63,7 +63,7 @@ pub fn sound(format: &Format) -> String {
         Codec::Aac => "AAC",
         Codec::Ac3 => "Dolby Digital",
         Codec::Eac3 => "Dolby Digital Plus",
-        Codec::MpegAudio => "MPEG audio, decoded here",
+        Codec::MpegAudio => "MPEG audio as Dolby Digital",
         _ => "unknown",
     };
     let channels = match sound.channels {

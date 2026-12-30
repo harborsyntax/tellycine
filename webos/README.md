@@ -60,7 +60,7 @@ tools/build.sh   # out/tellycine.ipk
 | `crates/platform` | The window, OpenGL ES, the remote's keys and what the TV offers. The LG parts are only in builds for the TV. |
 | `crates/app` | The app. |
 | `crates/phone` | The page that phones add playlists from, and the small web server behind it. |
-| `crates/player` | Plays one channel: reads it on one thread, reconnecting when it drops, and feeds the TV's decoder on another. Decodes MPEG Layer II sound, which the TV doesn't take. |
+| `crates/player` | Plays one channel: reads it on one thread, reconnecting when it drops, and feeds the TV's decoder on another. Makes Dolby Digital of MPEG Layer II sound, which the TV doesn't take. |
 | `crates/playlists` | Reads M3U and Xtream playlists and XMLTV guides, as the Android app does. |
 | `crates/store` | The SQLite database, and refreshing playlists and guides into it. |
 | `crates/stream` | HTTP, MPEG-TS, and reading what the video and sound are. `tests/data` holds short streams made with ffmpeg. |

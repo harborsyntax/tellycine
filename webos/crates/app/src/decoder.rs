@@ -34,19 +34,8 @@ fn sound(codec: Codec, channels: u8, rate: u32) -> (&'static str, Option<(&'stat
             "AAC",
             Some(("aacInfo", json!({ "channels": channels, "frequency": khz, "format": "adts", "profile": 2 }))),
         ),
-        // Decoded already, as it doesn't take MPEG sound.
-        Codec::MpegAudio => {
-            let layout = if channels == 1 { "mono" } else { "stereo" };
-            let about = json!({
-                "channelMode": layout,
-                "format": "S16LE",
-                "sampleRate": khz,
-                "bitsPerSample": 16,
-                "layout": "interleaved",
-            });
-            ("PCM", Some(("pcmInfo", about)))
-        }
         Codec::Eac3 => ("AC3 PLUS", Some(("ac3PlusInfo", json!({ "channels": channels, "frequency": khz })))),
+        // MPEG sound too, which has been made into it by now.
         _ => ("AC3", None),
     }
 }
@@ -261,11 +250,7 @@ mod tests {
         format.audio = Some((Codec::MpegAudio, Sound { channels: 2, rate: 48_000 }));
         let said = payload(&format, "app", "w").unwrap();
         let contents = &said["args"][0]["option"]["externalStreamingInfo"]["contents"];
-        assert_eq!(contents["codec"]["audio"], "PCM");
-        assert_eq!(
-            (&contents["pcmInfo"]["channelMode"], &contents["pcmInfo"]["sampleRate"]),
-            (&json!("stereo"), &json!(48.0))
-        );
+        assert_eq!(contents["codec"]["audio"], "AC3");
 
         format.audio = None;
         let said = payload(&format, "app", "w").unwrap();

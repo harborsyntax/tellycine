@@ -1,6 +1,7 @@
 //! Which of a channel's sound tracks to play, working out what they really are, and changing the kinds
 //! that the TV's decoder doesn't take.
 
+use crate::dolby::Dolby;
 use nanomp3_core::{Decoder, MAX_SAMPLES_PER_FRAME};
 use std::cmp::Reverse;
 use std::collections::HashMap;
@@ -131,7 +132,8 @@ impl Frames {
     }
 }
 
-fn lasting(samples: usize, rate: u32) -> i64 {
+/// How long this many samples last, in nanoseconds.
+pub fn lasting(samples: usize, rate: u32) -> i64 {
     samples as i64 * 1_000_000_000 / i64::from(rate)
 }
 
@@ -145,7 +147,7 @@ pub enum Change {
 impl Change {
     pub fn of(codec: Codec, sound: Sound) -> Option<Change> {
         match codec {
-            Codec::MpegAudio => Some(Change::Mpeg(Box::new(Mpeg::new(sound)))),
+            Codec::MpegAudio => Some(Change::Mpeg(Box::new(Mpeg::new(sound)?))),
             Codec::AacLatm => Some(Change::Unwrap(Unwrap::new(sound))),
             _ => None,
         }
@@ -153,7 +155,7 @@ impl Change {
 
     pub fn take(&mut self, time: Option<i64>, data: &[u8]) -> Vec<(i64, Vec<u8>)> {
         match self {
-            Change::Mpeg(mpeg) => mpeg.decode(time, data),
+            Change::Mpeg(mpeg) => mpeg.take(time, data),
             Change::Unwrap(unwrap) => unwrap.take(time, data),
         }
     }
@@ -190,21 +192,27 @@ impl Unwrap {
     }
 }
 
-/// Makes 16-bit samples of MPEG sound.
+/// Makes Dolby Digital of MPEG sound.
 pub struct Mpeg {
     decoder: Decoder,
-    /// What the decoder's been told to expect.
-    sound: Sound,
+    dolby: Dolby,
+    rate: u32,
     frames: Frames,
     samples: Vec<i16>,
 }
 
 impl Mpeg {
-    fn new(sound: Sound) -> Mpeg {
-        Mpeg { decoder: Decoder::new(), sound, frames: Frames::default(), samples: vec![0; MAX_SAMPLES_PER_FRAME] }
+    fn new(sound: Sound) -> Option<Mpeg> {
+        Some(Mpeg {
+            decoder: Decoder::new(),
+            dolby: Dolby::new(sound.rate)?,
+            rate: sound.rate,
+            frames: Frames::default(),
+            samples: vec![0; MAX_SAMPLES_PER_FRAME],
+        })
     }
 
-    fn decode(&mut self, time: Option<i64>, data: &[u8]) -> Vec<(i64, Vec<u8>)> {
+    fn take(&mut self, time: Option<i64>, data: &[u8]) -> Vec<(i64, Vec<u8>)> {
         let mut out = Vec::new();
         self.frames.take(
             time,
@@ -213,31 +221,17 @@ impl Mpeg {
             |time, frame| {
                 let (_, decoded) = self.decoder.decode(frame, &mut self.samples);
                 if let Ok(info) = decoded
-                    && info.sample_rate == self.sound.rate
+                    && info.sample_rate == self.rate
                 {
                     let channels = usize::from(info.channels.num());
                     let samples = &self.samples[..info.samples_produced * channels];
-                    out.push((time, bytes(samples, channels, usize::from(self.sound.channels))));
+                    out.extend(self.dolby.take(time, samples, channels));
                 }
                 mpeg_frame(frame).map_or(0, |f| lasting(f.samples, f.sound.rate))
             },
         );
         out
     }
-}
-
-/// Samples as the TV takes them, with as many channels as it was told of.
-fn bytes(samples: &[i16], channels: usize, wanted: usize) -> Vec<u8> {
-    let each = |frame: &[i16]| -> Vec<i16> {
-        if channels == wanted {
-            frame.to_vec()
-        } else if wanted == 1 {
-            vec![(frame.iter().map(|s| i32::from(*s)).sum::<i32>() / channels as i32) as i16]
-        } else {
-            vec![frame[0]; wanted]
-        }
-    };
-    samples.chunks_exact(channels).flat_map(each).flat_map(i16::to_le_bytes).collect()
 }
 
 #[cfg(test)]
@@ -338,24 +332,25 @@ mod tests {
     fn frames_can_arrive_in_pieces() {
         let sound = sound_of("h264-1080i-mp2");
         let decode = |piece: usize| -> Vec<(i64, Vec<u8>)> {
-            let mut mpeg = Mpeg::new(Sound { channels: 2, rate: 48_000 });
-            sound.chunks(piece).enumerate().flat_map(|(i, data)| mpeg.decode((i == 0).then_some(5), data)).collect()
+            let mut mpeg = Mpeg::new(Sound { channels: 2, rate: 48_000 }).unwrap();
+            sound.chunks(piece).enumerate().flat_map(|(i, data)| mpeg.take((i == 0).then_some(5), data)).collect()
         };
         let whole = decode(sound.len());
-        assert_eq!((whole.len(), whole[1].0, whole[1].1.len()), (17, 24_000_005, 1152 * 4));
+        // 17 frames of 24 ms, in Dolby's of 32.
+        assert_eq!((whole.len(), whole[0].0, whole[1].0), (12, 5 - 5_333_333, 5 - 5_333_333 + 32_000_000));
         assert!(decode(100) == whole);
+        if let Ok(file) = std::env::var("KEEP_AC3") {
+            std::fs::write(file, whole.iter().flat_map(|(_, frame)| frame.clone()).collect::<Vec<_>>()).unwrap();
+        }
         // A time is for the first frame that starts with it, not one that was under way.
-        let mut mpeg = Mpeg::new(Sound { channels: 2, rate: 48_000 });
-        assert!(mpeg.decode(Some(0), &sound[..100]).is_empty());
-        let times: Vec<i64> = mpeg.decode(Some(70), &sound[100..]).iter().map(|(time, _)| *time).collect();
+        let (mut frames, mut times) = (Frames::default(), Vec::new());
+        for (time, data) in [(0, &sound[..100]), (70, &sound[100..])] {
+            let length = |data: &[u8]| mpeg_frame(data).map(|f| f.length);
+            frames.take(Some(time), data, length, |time, _| {
+                times.push(time);
+                24_000_000
+            });
+        }
         assert_eq!(times[..3], [0, 70, 24_000_070]);
-    }
-
-    #[test]
-    fn mono_and_stereo_become_what_was_expected() {
-        let read = |bytes: Vec<u8>| -> Vec<i16> { bytes.chunks(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect() };
-        assert_eq!(read(bytes(&[1, -2, 3, 4], 2, 2)), [1, -2, 3, 4]);
-        assert_eq!(read(bytes(&[1, -2], 1, 2)), [1, 1, -2, -2]);
-        assert_eq!(read(bytes(&[10, 20, -4, -6], 2, 1)), [15, -5]);
     }
 }

@@ -2,6 +2,7 @@
 //! step was and when. Changing channel closes one session and opens the next, which starts
 //! connecting while the old one is still letting go of the TV's decoder.
 
+mod dolby;
 mod reader;
 pub mod sound;
 
@@ -457,7 +458,7 @@ fn play(decoder: &mut dyn Decoder, opening: Opening, waiting: &Waiting, around: 
     tell.step("decoder asked for");
     let (mut video, mut audio) = (Queue::default(), Queue::default());
     let (mut change, mut missing) = (opening.change, opening.missing);
-    // All the TV takes for certain is Dolby and AAC.
+    // The one kind that's changed on the way, so the one that isn't sure to work.
     let mut doubtful = opening.format.audio.is_some_and(|(codec, _)| codec == Codec::MpegAudio);
     let mut first_fed: Option<Instant> = None;
     let mut sort = |packet: Packet, video: &mut Queue, audio: &mut Queue| {

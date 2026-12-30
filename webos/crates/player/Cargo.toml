@@ -7,3 +7,5 @@ publish.workspace = true
 [dependencies]
 nanomp3-core = { version = "0.2", default-features = false, features = ["layer12"] }
 stream = { path = "../stream" }
+zvidlib-ac3-encoder = "0.5"
+zvidlib-core = "0.5"
