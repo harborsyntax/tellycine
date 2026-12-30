@@ -6,18 +6,39 @@
 use platform::starfish::{self, Starfish};
 use player::{Decoder, Event, Fed, Format, Kind};
 use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 use stream::ts::Codec;
 
+/// How loud a channel is on its own.
+pub const LOUDEST: u8 = 100;
+
+/// How a channel shares the TV with others.
+#[derive(Clone)]
+pub struct Share {
+    /// How loud it is, up to `LOUDEST`. It can change while the channel plays.
+    pub volume: Arc<AtomicU8>,
+    /// It has the TV to itself, so there's room for its picture to become any size.
+    pub alone: bool,
+    pub extra: Value,
+}
+
+impl Default for Share {
+    fn default() -> Share {
+        Share { volume: Arc::new(LOUDEST.into()), alone: true, extra: Value::Null }
+    }
+}
+
 /// The TV's decoder, to show its picture in a video window.
 #[cfg(target_arch = "arm")]
-pub fn open(app: String, window: String) -> Result<Box<dyn Decoder>, String> {
-    Ok(Box::new(TvDecoder { starfish: Starfish::new()?, app, window }))
+pub fn open(app: String, window: String, share: Share) -> Result<Box<dyn Decoder>, String> {
+    Ok(Box::new(TvDecoder { starfish: Starfish::new()?, app, window, share, volume: LOUDEST, events: None }))
 }
 
 /// Something that keeps time as the TV's would, so the rest can be tried on a PC.
 #[cfg(not(target_arch = "arm"))]
-pub fn open(_app: String, _window: String) -> Result<Box<dyn Decoder>, String> {
+pub fn open(_app: String, _window: String, _share: Share) -> Result<Box<dyn Decoder>, String> {
     Ok(Box::new(pretend::Pretend::default()))
 }
 
@@ -25,6 +46,10 @@ struct TvDecoder {
     starfish: Starfish,
     app: String,
     window: String,
+    share: Share,
+    /// How loud it's been told to be.
+    volume: u8,
+    events: Option<Sender<Event>>,
 }
 
 fn sound(codec: Codec, channels: u8, rate: u32) -> (&'static str, Option<(&'static str, Value)>) {
@@ -47,7 +72,7 @@ pub const CANT: &str = "this channel's picture is MPEG-2, which the TV can't pla
 ///
 /// On webOS 5.6.2 the picture starts 0.45 to 0.5 seconds after the first data. Only the kind of
 /// transmission "WEBRTC" is quicker, but it plays as fast as it's fed. PLAN.md lists what else was tried.
-fn payload(format: &Format, app: &str, window: &str) -> Option<Value> {
+fn payload(format: &Format, app: &str, window: &str, share: &Share) -> Option<Value> {
     let video = match format.video {
         Codec::H264 => "H264",
         Codec::Hevc => "H265",
@@ -77,7 +102,9 @@ fn payload(format: &Format, app: &str, window: &str) -> Option<Value> {
             contents[key] = value;
         }
     }
-    Some(json!({ "args": [{
+    // The TV sets this much of its decoders aside.
+    let (width, height) = if share.alone { (3840, 2160) } else { (picture.width, picture.height) };
+    let mut all = json!({ "args": [{
         "mediaTransportType": "BUFFERSTREAM",
         "option": {
             "appId": app,
@@ -85,7 +112,7 @@ fn payload(format: &Format, app: &str, window: &str) -> Option<Value> {
             "needAudio": format.audio.is_some(),
             "queryPosition": false,
             "transmission": { "contentsType": "LIVE" },
-            "adaptiveStreaming": { "maxWidth": 3840, "maxHeight": 2160, "maxFrameRate": 60 },
+            "adaptiveStreaming": { "maxWidth": width, "maxHeight": height, "maxFrameRate": 60 },
             "externalStreamingInfo": {
                 "contents": contents,
                 "streamQualityInfo": true,
@@ -102,7 +129,11 @@ fn payload(format: &Format, app: &str, window: &str) -> Option<Value> {
                 },
             },
         },
-    }]}))
+    }]});
+    for (key, value) in share.extra.as_object().into_iter().flatten() {
+        all["args"][0]["option"][key] = value.clone();
+    }
+    Some(all)
 }
 
 /// The HDR details, for a stream that gives them. The TV may fail on HDR without the screen's.
@@ -136,7 +167,8 @@ fn hdr(format: &Format) -> Option<Value> {
 
 impl Decoder for TvDecoder {
     fn load(&mut self, format: &Format, events: Sender<Event>) -> Result<(), String> {
-        let payload = payload(format, &self.app, &self.window).ok_or(CANT)?;
+        let payload = payload(format, &self.app, &self.window, &self.share).ok_or(CANT)?;
+        self.events = Some(events.clone());
         self.starfish.load(&payload.to_string(), move |event| {
             let _ = events.send(match event {
                 starfish::Event::Loaded => Event::Loaded,
@@ -160,6 +192,15 @@ impl Decoder for TvDecoder {
     }
 
     fn feed(&mut self, kind: Kind, time: i64, data: &[u8]) -> Fed {
+        let volume = self.share.volume.load(Ordering::Relaxed);
+        if volume != self.volume {
+            self.volume = volume;
+            if !self.starfish.set_volume(volume)
+                && let Some(events) = &self.events
+            {
+                let _ = events.send(Event::Said(format!("its volume wouldn't go to {volume}")));
+            }
+        }
         let kind = if kind == Kind::Video { 1 } else { 2 };
         match self.starfish.feed(kind, time, data) {
             starfish::Fed::Taken => Fed::Taken,
@@ -241,7 +282,7 @@ mod tests {
             mastering: None,
             audio: Some((Codec::Eac3, Sound { channels: 6, rate: 48_000 })),
         };
-        let said = payload(&format, "app", "_Window_Id_1").unwrap();
+        let said = payload(&format, "app", "_Window_Id_1", &Share::default()).unwrap();
         let option = &said["args"][0]["option"];
         let contents = &option["externalStreamingInfo"]["contents"];
         assert_eq!(option["windowId"], "_Window_Id_1");
@@ -250,16 +291,16 @@ mod tests {
         assert_eq!(contents["esInfo"]["videoFpsValue"], 50);
 
         format.audio = Some((Codec::MpegAudio, Sound { channels: 2, rate: 48_000 }));
-        let said = payload(&format, "app", "w").unwrap();
+        let said = payload(&format, "app", "w", &Share::default()).unwrap();
         let contents = &said["args"][0]["option"]["externalStreamingInfo"]["contents"];
         assert_eq!(contents["codec"]["audio"], "AC3");
 
         format.audio = None;
-        let said = payload(&format, "app", "w").unwrap();
+        let said = payload(&format, "app", "w", &Share::default()).unwrap();
         assert_eq!(said["args"][0]["option"]["needAudio"], false);
         assert_eq!(hdr(&format), None);
 
         format.video = Codec::Mpeg2;
-        assert!(payload(&format, "app", "w").is_none());
+        assert!(payload(&format, "app", "w", &Share::default()).is_none());
     }
 }

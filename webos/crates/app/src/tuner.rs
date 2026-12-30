@@ -211,7 +211,7 @@ impl Tuner {
         self.session = Some(if self.hls {
             Session::start(move |closer, tell| lg::play(&source.address, &app, &window, after, closer, tell))
         } else {
-            Session::open(source, wanted, move || decoder::open(app, window), after)
+            Session::open(source, wanted, move || decoder::open(app, window, decoder::Share::default()), after)
         });
     }
 

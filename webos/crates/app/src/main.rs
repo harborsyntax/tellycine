@@ -18,6 +18,7 @@ mod settings;
 mod settings_view;
 mod times;
 mod tour;
+mod trial;
 mod tuner;
 mod views;
 mod zap;
@@ -128,7 +129,13 @@ fn run(started: Instant) -> Result<(), String> {
     let window = Window::open("Tellycine", SIZE.0, SIZE.1)?;
     log!("window open");
     let tuner = Tuner::new(&window, ID);
-    let canvas = Canvas::new(&window.gl, Fonts::load()?)?;
+    let mut canvas = Canvas::new(&window.gl, Fonts::load()?)?;
+    if asked("multi trial") {
+        describe(&window);
+        tuner.finish(&window);
+        trial::run(&window, &mut canvas);
+        return Ok(());
+    }
     let tour = if asked("guide tour") {
         Some(Tour::guide(started))
     } else {
