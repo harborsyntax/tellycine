@@ -2,6 +2,7 @@ package app.tellycine.core
 
 import app.tellycine.core.m3u.M3uEntry
 import app.tellycine.core.m3u.M3uParser
+import app.tellycine.core.m3u.StreamDrm
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Test
@@ -56,6 +57,32 @@ class M3uParserTest {
         assertEquals("VLC", movie.userAgent)
         assertEquals("http://ref", movie.referrer)
         assertEquals(ContentKind.MOVIE, ContentKind.classify(movie.url))
+    }
+
+    @Test
+    fun readsProtectionAndHeadersForTheirEntryOnly() {
+        val (_, entries) = parse(
+            """
+            #EXTM3U
+            #EXTINF:-1,Protected
+            #EXTVLCOPT:http-user-agent="Some Browser/1.0 (X11; Linux)"
+            #EXTVLCOPT:http-origin=https://example.com
+            #EXTVLCOPT:http-referrer="https://example.com/"
+            #KODIPROP:inputstream.adaptive.drm_legacy=org.w3.clearkey|$ID:$KEY
+            http://host/one.mpd
+            #EXTINF:-1,Plain
+            #KODIPROP:inputstream.adaptive.manifest_type=mpd
+            http://host/two.mpd|Origin=https://two.example
+            """.trimIndent()
+        )
+        assertEquals("Some Browser/1.0 (X11; Linux)", entries[0].userAgent)
+        assertEquals("https://example.com", entries[0].origin)
+        assertEquals("https://example.com/", entries[0].referrer)
+        assertEquals(StreamDrm.ClearKey(mapOf(ID to KEY)), entries[0].drm)
+        assertEquals("http://host/two.mpd", entries[1].url)
+        assertEquals("https://two.example", entries[1].origin)
+        assertNull(entries[1].userAgent)
+        assertNull(entries[1].drm)
     }
 
     @Test
@@ -126,5 +153,11 @@ class M3uParserTest {
             entries.map { it.name },
         )
         assertEquals(true, entries.all { it.url.startsWith("https://") })
+    }
+
+    private companion object {
+        // Made up.
+        const val ID = "000102030405060708090a0b0c0d0e0f"
+        const val KEY = "101112131415161718191a1b1c1d1e1f"
     }
 }

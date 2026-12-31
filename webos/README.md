@@ -37,6 +37,8 @@ Later, that's under **Settings**, with everything else about playlists:
 
 The guide comes from the provider: from the login, or the link the playlist gives. Other guide links can be used instead, or as well. The app reads a playlist again when it's more than a day old, and a guide when it's more than 12 hours old, giving way to whatever's playing.
 
+Protected (DRM) channels don't play, including those the Android app unlocks with ClearKey keys from the playlist.
+
 ### From a computer
 Playlists can also go in `playlists.txt`, beside `deploy.sh` on the computer you install from. One a line, any of these ways:
 

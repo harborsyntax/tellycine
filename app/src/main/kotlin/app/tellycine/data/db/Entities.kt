@@ -145,6 +145,10 @@ data class StreamEntity(
     val backdrop: String? = null,
     val userAgent: String? = null,
     val referrer: String? = null,
+    /** `Origin` header the playlist gives for the stream. */
+    val origin: String? = null,
+    /** For live channels, how it's protected ([app.tellycine.core.m3u.StreamDrm.encode]), with its keys. */
+    val drm: String? = null,
     /** For movies and series, the name as A–Z sorts it ([sortNameOf]). */
     val sortName: String? = if (kind == ContentKind.LIVE) null else sortNameOf(name),
     /**

@@ -31,8 +31,14 @@ Many channels and movies have Dolby Digital (AC-3), Dolby Digital Plus (E-AC-3),
 
 A few formats, such as Dolby AC-4 and MPEG-H, Tellycine can't play either. On those channels you get the picture without sound, and the player says which format the sound is in. Use **Open with…** to try another app, such as VLC: on phones, it's on the message; on a TV, it's in the controls.
 
+## Protected channels
+Some live channels are protected (DRM). Tellycine plays ones protected with **ClearKey**, for streams you have the right to watch, when your M3U playlist gives their keys the way Kodi's playlists do: `#KODIPROP:inputstream.adaptive.drm`, `drm_legacy`, or the older `license_type` and `license_key`. If you had the playlist before updating Tellycine to a version that supports this, refresh it first.
+
+- They only play in the built-in player on your device: not on a Chromecast or in another app.
+- Widevine, PlayReady and ClearKey keys from a licence server aren't supported, and nor are protected movies, series and catch-up. The player says so when a stream is protected and it can't unlock it.
+
 ## External players
 - **One stream:** long-press a channel and choose **Open with…**, then pick any installed video app.
 - **Everything:** set **Settings → Default player → External app**. Android then asks which app to use, and you can choose one to always use.
 
-Tellycine passes the title, user agent and referrer to apps that support them, such as VLC and MX Player. Dispatcharr recordings always play in the built-in player, because they need a login header other apps can't send.
+Tellycine passes the title, user agent, referrer and origin to apps that support them, such as VLC and MX Player. Dispatcharr recordings always play in the built-in player, because they need a login header other apps can't send.

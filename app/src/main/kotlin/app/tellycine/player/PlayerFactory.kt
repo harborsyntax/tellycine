@@ -22,6 +22,7 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.extractor.DefaultExtractorsFactory
+import app.tellycine.core.m3u.StreamDrm
 import app.tellycine.data.net.DEFAULT_USER_AGENT
 import app.tellycine.data.sync.Playing
 import okhttp3.OkHttpClient
@@ -87,7 +88,9 @@ class PlayerFactory(private val context: Context, httpClient: OkHttpClient) {
             .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
 
         return ExoPlayer.Builder(context, renderers)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, extractors))
+            .setMediaSourceFactory(
+                DefaultMediaSourceFactory(dataSourceFactory, extractors).setDrmSessionManagerProvider(ClearKeySessions)
+            )
             .setLoadControl(loadControl)
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -114,6 +117,7 @@ class PlayerFactory(private val context: Context, httpClient: OkHttpClient) {
         httpDataSourceFactory.setDefaultRequestProperties(
             buildMap {
                 request.referrer?.ifBlank { null }?.let { put("Referer", it) }
+                request.origin?.ifBlank { null }?.let { put("Origin", it) }
                 request.apiKey?.ifBlank { null }?.let { put("X-API-Key", it) }
             }
         )
@@ -123,6 +127,8 @@ class PlayerFactory(private val context: Context, httpClient: OkHttpClient) {
         val path = Uri.parse(request.url).path?.lowercase().orEmpty()
         val builder = MediaItem.Builder()
             .setUri(request.localUri ?: request.url)
+            // For ClearKeySessions.
+            .setTag(StreamDrm.decode(request.drm))
             .setMediaMetadata(
                 MediaMetadata.Builder()
                     .setTitle(request.title)

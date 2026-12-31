@@ -43,6 +43,12 @@ Channels without a `tvg-id` are matched to the guide by name, and Tellycine uses
 **"This device can't decode the stream"**
 The stream uses a codec your phone doesn't support. Try an external player such as VLC.
 
+**"This channel is protected…"**
+The channel has DRM that Tellycine can't unlock, or your playlist has the key for a different stream: refresh the playlist and try again. See [Player](Player.md#protected-channels).
+
+**A protected channel's picture is black or scrambled, with no message**
+The key in your playlist is probably wrong or out of date. Android doesn't report that, so Tellycine can't tell you. Refresh the playlist, or ask whoever provides it.
+
 **No sound on some channels**
 - **"No sound: it's in …":** the channel's sound is in a format neither your device nor Tellycine can play, such as Dolby AC-4. Tap **Open with…** on the message to try another app. See [Player](Player.md#sound).
 - **No message:** check the volume, and that the channel isn't muted in multi-view. If the channel has more than one soundtrack, try another with the player's **settings** button (on a TV, **audio & subtitles**).

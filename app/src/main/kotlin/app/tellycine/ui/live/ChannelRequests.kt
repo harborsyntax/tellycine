@@ -27,6 +27,8 @@ fun liveRequest(
     artwork = stream.logo,
     userAgent = stream.userAgent ?: playlist?.userAgent,
     referrer = stream.referrer,
+    origin = stream.origin,
+    drm = stream.drm,
     categoryId = categoryId,
 )
 
@@ -46,6 +48,7 @@ fun replayRequest(playlist: PlaylistEntity?, stream: StreamEntity, programme: Pr
         artwork = stream.logo,
         userAgent = stream.userAgent ?: p.userAgent,
         referrer = stream.referrer,
+        origin = stream.origin,
         catchup = true,
     )
 }

@@ -15,6 +15,7 @@
 | **Dispatcharr live channels** | ✅ On Dispatcharr 0.25 or newer, Tellycine casts its MP4 output. See [Dispatcharr](Dispatcharr.md#casting-live-channels) |
 | Other raw MPEG-TS streams | ❌ Chromecast can't play raw TS |
 | Streams that need a specific user agent or referrer | ⚠️ Often fail, because the TV fetches the stream itself |
+| [Protected channels](Player.md#protected-channels) | ❌ They play on your phone only |
 | Dispatcharr recordings | ❌ They play on your phone only |
 
 ## Movies with no sound

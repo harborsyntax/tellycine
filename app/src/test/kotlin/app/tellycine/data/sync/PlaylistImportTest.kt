@@ -3,10 +3,14 @@ package app.tellycine.data.sync
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import app.tellycine.TellycineApp
+import app.tellycine.core.m3u.StreamDrm
 import app.tellycine.data.db.PlaylistEntity
 import app.tellycine.data.db.PlaylistType
 import app.tellycine.data.db.SyncState
+import app.tellycine.player.PlayRequest
+import app.tellycine.player.PlayerFactory
 import app.tellycine.testing.FakeHttpServer
+import app.tellycine.ui.live.liveRequest
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -111,6 +115,30 @@ class PlaylistImportTest {
         val withFilms = playlist()
         assertEquals(SyncState.IDLE, refresh(withFilms, films).syncState)
         assertEquals(listOf("MOVIE A Film", "MOVIE in Films: 1"), content(withFilms))
+    }
+
+    @Test
+    fun channelsKeepTheirKeysAndHeadersAllTheWayToThePlayer() {
+        // Made up.
+        val keys = "000102030405060708090a0b0c0d0e0f:101112131415161718191a1b1c1d1e1f"
+        val pid = playlist()
+        refresh(
+            pid,
+            "#EXTM3U\n#EXTINF:-1,Locked\n#EXTVLCOPT:http-origin=https://example.com\n" +
+                "#KODIPROP:inputstream.adaptive.drm_legacy=org.w3.clearkey|$keys\nhttp://example.com/1.mpd\n" +
+                "#EXTINF:-1,Plain\nhttp://example.com/2.mpd\n",
+        )
+        val (locked, plain) = runBlocking(Dispatchers.IO) { app.container.content.channelList(pid, null) }.map { liveRequest(null, it) }
+        assertEquals("https://example.com", locked.origin)
+        assertEquals("clearkey|$keys", locked.drm)
+        assertNull(plain.origin)
+        assertNull(plain.drm)
+
+        // And through the intent that opens a TV's player.
+        assertEquals(locked, PlayRequest.fromIntent(locked.toIntent(app)))
+        val factory = PlayerFactory(app, app.container.httpClient)
+        assertEquals(StreamDrm.decode(locked.drm), factory.mediaItem(locked).localConfiguration?.tag)
+        assertNull(factory.mediaItem(plain).localConfiguration?.tag)
     }
 
     private companion object {
