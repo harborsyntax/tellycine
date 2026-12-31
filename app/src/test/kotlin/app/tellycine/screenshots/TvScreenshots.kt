@@ -1,11 +1,6 @@
 package app.tellycine.screenshots
 
-import androidx.activity.ComponentActivity
 import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
-import androidx.compose.ui.test.onFirst
-import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import org.junit.Rule
 import org.junit.Test
@@ -20,7 +15,7 @@ import org.robolectric.annotation.GraphicsMode
 class TvScreenshots {
 
     @get:Rule
-    val compose = createAndroidComposeRule<ComponentActivity>()
+    val compose = screenshotRule()
 
     @Test
     fun captureAll() {
@@ -75,7 +70,7 @@ class TvScreenshots {
 
         d.tvTab("Search", "Search your playlist")
         d.press(Key.DirectionCenter)
-        compose.onAllNodes(hasSetTextAction()).onFirst().performTextInput("night")
+        d.type("night")
         d.tvClick("OK")
         d.waitForText("Tonight")
         d.shot("tv-search")
