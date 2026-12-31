@@ -1,0 +1,4 @@
+• Live channels protected with ClearKey play when your M3U playlist gives their keys: refresh it after updating
+• A protected channel that can't be unlocked says why, rather than showing nothing
+• TV guides compressed with XZ (.xml.xz) load
+• A guide that can't be read no longer empties the one you had
