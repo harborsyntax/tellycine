@@ -1,0 +1,2 @@
+• A refresh that goes wrong keeps your channels: if your provider sends a login or error page, or nothing, instead of your playlist, the old channels stay and the playlist says why
+• Xtream Codes: movies and series that couldn't be loaded stay as they were, rather than disappearing
