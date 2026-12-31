@@ -14,6 +14,11 @@ For Xtream Codes, check the server address (including `http://` and the port), t
 **HTTP 401 / 403 while loading**
 Your credentials are wrong, or the provider requires a particular user agent. Pick one under **Edit → Advanced options → User agent**. Try the app your provider recommends (TiviMate and IPTV Smarters Pro are common), or enter a custom one.
 
+**"That isn't a playlist" / "There are no live channels in it"**
+What the M3U link or file gave had no channels in it, so Tellycine kept the ones it had.
+- **"That isn't a playlist":** the provider sent something else, often a web page asking you to sign in, or nothing at all. Open the link in a browser to see what it gives. The link may have changed or your subscription run out.
+- **"There are no live channels in it":** the playlist is empty, or has only movies and series while **Movies & series** is off (see [Adding playlists](Adding-Playlists.md#movies--series)).
+
 **No TV guide, or the wrong guide**
 - **Check the guide URL:** make sure the playlist has one. Look under **Edit → Advanced options**, or for `url-tvg` in the M3U file.
 - **Check the channel IDs:** channels match the guide by `tvg-id`, then by name. If your playlist's IDs don't match the guide's channel IDs, add the matching guide URL. To keep the playlist's own guide as well, tick **Also use the provider's guide** (see [Adding playlists](Adding-Playlists.md#advanced-options)).

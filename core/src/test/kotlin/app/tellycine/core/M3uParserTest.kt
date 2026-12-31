@@ -68,6 +68,50 @@ class M3uParserTest {
     }
 
     @Test
+    fun onlyAddressesAreEntries() {
+        // A login page sent instead of the playlist, with status 200.
+        val page = """
+            <!DOCTYPE html>
+            <html>
+            <head><title>Sign in</title>
+            <link rel="stylesheet" href="https://example.com/style.css"></head>
+            <body>
+            Your session has expired | sign in again
+            <a href="https://example.com/login">https://example.com/login</a>
+            </body>
+            </html>
+        """.trimIndent()
+        assertEquals(emptyList<M3uEntry>(), parse(page).second)
+
+        // A picture, or a channel's own video: every byte there is, with lines among them.
+        val binary = ByteArray(64 * 1024) { (it * 31 + it / 256).toByte() }
+        var count = 0
+        assertEquals(0, M3uParser().parse(binary.inputStream().bufferedReader()) { count++ })
+        assertEquals(0, count)
+
+        // Nothing says what a relative address is relative to. The name before it isn't the next one's.
+        val (_, entries) = parse(
+            """
+            #EXTM3U
+            #EXTINF:-1 group-title="News",Relative
+            channels/one.ts
+            /storage/emulated/0/Movies/two.mp4
+            ://nothing
+            http://host/three.ts
+            #EXTINF:-1,Four
+            rtp://@239.0.0.1:5000
+            #EXTINF:-1,Five
+            RTSP://host/five
+            """.trimIndent()
+        )
+        assertEquals(
+            listOf("three.ts" to "http://host/three.ts", "Four" to "rtp://@239.0.0.1:5000", "Five" to "RTSP://host/five"),
+            entries.map { it.name to it.url },
+        )
+        assertNull(entries[0].group)
+    }
+
+    @Test
     fun classifiesSeries() {
         assertEquals(ContentKind.SERIES, ContentKind.classify("http://h:80/series/u/p/123.mkv"))
         assertEquals(ContentKind.LIVE, ContentKind.classify("http://h:80/u/p/123"))

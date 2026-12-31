@@ -30,7 +30,8 @@ data class M3uEntry(
 
 /**
  * Streaming M3U / M3U8 (extended) playlist parser. Entries are emitted one at a time
- * through a callback so arbitrarily large playlists can be processed in constant memory.
+ * through a callback so arbitrarily large playlists can be processed in constant memory. Lines
+ * that aren't addresses are passed over, so something that isn't a playlist has no entries.
  */
 class M3uParser {
 
@@ -132,7 +133,8 @@ class M3uParser {
                 if ((k == "referer" || k == "referrer") && v.isNotEmpty()) referrer = v
             }
         }
-        if (url.isBlank()) return null
+        // Anything can be sent instead of a playlist, such as a web page.
+        if (!isAddress(url)) return null
 
         if (info == null) {
             return M3uEntry(
@@ -172,6 +174,15 @@ class M3uParser {
             catchupSource = attrs["catchup-source"]?.ifBlank { null },
             attributes = attrs,
         )
+    }
+
+    /**
+     * Whether it starts as addresses do, whatever kind they are: "http://", "rtp://". One without
+     * that couldn't be played: nothing says what it's relative to.
+     */
+    private fun isAddress(text: String): Boolean {
+        val scheme = text.substringBefore("://", "")
+        return scheme.isNotEmpty() && scheme.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it in "+-." }
     }
 
     /** Finds the comma separating attributes from the title, ignoring commas inside quotes. */

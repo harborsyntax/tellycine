@@ -70,6 +70,7 @@ sealed interface GuideRefresh {
  * Large sources are first downloaded to a temporary file and then imported. A playlist is
  * imported in a single database transaction: thanks to WAL mode the UI keeps showing the previous
  * data until the import commits, and a failed import never leaves a half-empty playlist behind.
+ * An M3U playlist with nothing in it, or something else sent instead of one, is a failed import.
  * A guide, often far bigger, is staged first and then swapped in, in a short transaction ([syncEpg]).
  */
 class PlaylistSyncer(
@@ -148,7 +149,7 @@ class PlaylistSyncer(
             dao.deleteCategories(pid)
             dao.deleteEpisodes(pid)
 
-            file.inputStream().gunzipIfNeeded().bufferedReader().use { reader ->
+            val entries = file.inputStream().gunzipIfNeeded().bufferedReader().use { reader ->
                 M3uParser().parse(
                     reader,
                     onHeader = {
@@ -223,6 +224,11 @@ class PlaylistSyncer(
                     if (++processed % 5000 == 0) report("Importing… ${"%,d".format(processed)} entries", null)
                     if (processed % BATCH == 0) pacer.step()
                 }
+            }
+            // Nothing to replace the old channels with, such as a login page sent instead of the
+            // playlist: they stay, as this undoes the transaction.
+            if (processed == 0) {
+                throw IOException(if (entries == 0 && header == null) "That isn't a playlist" else "There are no live channels in it")
             }
             if (streams.isNotEmpty()) dao.insertStreams(streams)
             if (episodes.isNotEmpty()) dao.insertEpisodes(episodes)
