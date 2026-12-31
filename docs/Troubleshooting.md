@@ -20,6 +20,12 @@ What your provider sent had no channels in it, so Tellycine kept the ones it had
 - **"The server didn't send a list of channels"** (Xtream Codes): your login was accepted, but the server sent something else, such as an error. It may be busy or being worked on, so try **Refresh** again later.
 - **"There are no live channels in it"** (or "no live channels, movies or series"): the playlist is empty, or has only movies and series while **Movies & series** is off (see [Adding playlists](Adding-Playlists.md#movies--series)).
 
+**"TV guide: It couldn't be read" / "There are no programmes in it" / "There isn't enough memory to unpack it"**
+The playlist's guide couldn't be used, so Tellycine kept the one it had. It tries again at the next refresh.
+- **"There are no programmes in it":** the guide is empty, or the provider sent something else, often a web page asking you to sign in. Open the guide's link in a browser to see what it gives.
+- **"It couldn't be read":** the file is damaged or was cut short. If it goes on, tell your provider.
+- **"There isn't enough memory to unpack it":** the guide is compressed with XZ in a way that takes more memory than your device can give it. If your provider has a `.xml.gz` version, use that.
+
 **No TV guide, or the wrong guide**
 - **Check the guide URL:** make sure the playlist has one. Look under **Edit → Advanced options**, or for `url-tvg` in the M3U file.
 - **Check the channel IDs:** channels match the guide by `tvg-id`, then by name. If your playlist's IDs don't match the guide's channel IDs, add the matching guide URL. To keep the playlist's own guide as well, tick **Also use the provider's guide** (see [Adding playlists](Adding-Playlists.md#advanced-options)).

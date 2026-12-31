@@ -164,6 +164,8 @@ dependencies {
 
     // Documentation screenshots (./gradlew :app:testDebugUnitTest --tests '*Screenshots*')
     testImplementation(libs.junit)
+    // Makes guides compressed with XZ
+    testImplementation(libs.xz)
     testImplementation(libs.robolectric)
     testImplementation(libs.roborazzi)
     testImplementation(libs.roborazzi.compose)

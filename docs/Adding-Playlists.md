@@ -45,7 +45,7 @@ Turn **Movies & series** off if you only want live TV. Tellycine then skips down
   - **Replace or combine:** with a guide entered, the **Also use the provider's guide** tick box (**Also use the guide linked in the playlist** for M3U playlists) decides what happens to the playlist's own guide:
     - **Unticked** (the default): your guides replace it.
     - **Ticked:** it's loaded first, and your guides add to it, for example with channels it's missing.
-  - **Compressed guides:** `.xml.gz` files are supported.
+  - **Compressed guides:** `.xml.gz` and `.xml.xz` files are supported.
 - **User agent:** how Tellycine identifies itself to your provider. Some providers only serve streams to apps they recognise.
   - **Default (VLC):** Tellycine identifies itself as VLC, which most providers accept.
   - **Presets:** TiviMate, IPTV Smarters Pro, OTT Navigator, Perfect Player, Kodi, MX Player, ExoPlayer, FFmpeg, Chrome on Android, or a Samsung smart TV. Pick the app your provider supports.

@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use stream::http::{self, Closer, Source, Version};
 
-/// Goes up when importing changes, so that guides are imported again.
-const IMPORT: u32 = 1;
+/// Goes up when importing changes, so that guides are imported again. 2: those compressed with XZ.
+const IMPORT: u32 = 2;
 const HOUR: i64 = 60 * 60;
 /// How many days ahead programmes are kept, unless it's been changed.
 pub const DAYS: i64 = 3;

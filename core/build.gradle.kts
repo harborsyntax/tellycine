@@ -17,6 +17,8 @@ kotlin {
 
 dependencies {
     implementation(libs.gson)
+    // Unpacks guides compressed with XZ, which Android has no support for of its own.
+    implementation(libs.xz)
     // Android ships its own XmlPullParser implementation; kxml2 is only needed on the JVM for compiling and tests.
     compileOnly(libs.kxml2)
 
