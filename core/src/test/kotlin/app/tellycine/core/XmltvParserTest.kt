@@ -45,7 +45,7 @@ class XmltvParserTest {
         val gz = ByteArrayOutputStream().also { out -> GZIPOutputStream(out).use { it.write(xml.toByteArray()) } }
 
         XmltvParser { KXmlParser() }.parse(
-            ByteArrayInputStream(gz.toByteArray()).gunzipIfNeeded(),
+            ByteArrayInputStream(gz.toByteArray()).unzipIfNeeded(),
             onChannel = { channels += it },
             acceptProgramme = { id, _, _ -> id == "bbc1.uk" },
         ) { programmes += it }

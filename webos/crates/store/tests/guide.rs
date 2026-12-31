@@ -1,6 +1,7 @@
 //! Refreshes guides from a server on this computer.
 
-use flate2::{Compression, write::GzEncoder};
+use flate2::{Compression, Crc, write::GzEncoder};
+use lzma_rust2::{XzOptions, XzWriter};
 use std::cell::Cell;
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
@@ -181,6 +182,38 @@ fn a_guide_is_kept_for_the_playlists_channels_from_a_while_ago_to_a_few_days_ahe
     assert_eq!(t.on("by name"), ["5-6: Matched"]);
     assert!(t.on("nothing").is_empty() && t.on("unheard of").is_empty());
     assert_eq!((t.files(), t.changes.get()), (1, 1));
+}
+
+fn xz(page: &str) -> Vec<u8> {
+    let mut xz = XzWriter::new(Vec::new(), XzOptions::with_preset(6)).unwrap();
+    xz.write_all(page.as_bytes()).unwrap();
+    xz.finish().unwrap()
+}
+
+/// Makes it say it needs 512 MB to unpack: that's a byte of its first block's header, which ends in a
+/// checksum.
+fn needing_512_mb(mut xz: Vec<u8>) -> Vec<u8> {
+    let header = &mut xz[12..];
+    let size = (usize::from(header[0]) + 1) * 4;
+    header[4] = 34;
+    let mut sum = Crc::new();
+    sum.update(&header[..size - 4]);
+    header[size - 4..size].copy_from_slice(&sum.sum().to_le_bytes());
+    xz
+}
+
+#[test]
+fn a_guide_compressed_with_xz_is_unpacked() {
+    let mut t = Try::new("xz");
+    t.playlist(&["/a.xml.xz"], &["one"]);
+    t.serve("/a.xml.xz", xz(&guide(&[("one", 0, "Now"), ("one", 1, "Later")])), None);
+    assert_eq!(t.imported(NOW).kept, 2);
+    assert_eq!(t.on("one"), ["0-1: Now", "1-2: Later"]);
+
+    // One that would take too much memory is a failed refresh, and the guide stays.
+    t.serve("/a.xml.xz", needing_512_mb(xz(&guide(&[("one", 0, "Another")]))), None);
+    assert!(t.refresh(NOW + 13 * HOUR).unwrap_err().ends_with("it takes too much memory to unpack"));
+    assert_eq!(t.on("one"), ["0-1: Now", "1-2: Later"]);
 }
 
 #[test]

@@ -18,15 +18,24 @@ import kotlinx.coroutines.runBlocking
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.tukaani.xz.LZMA2Options
+import org.tukaani.xz.XZOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.zip.CRC32
 import kotlin.concurrent.thread
 
 /** Refreshing a TV guide: staged and swapped in, at low priority, and skipped when it hasn't changed. */
@@ -72,9 +81,9 @@ class GuideImportTest {
         append("</tv>\n")
     }
 
-    private fun playlist(vararg channels: String): Long = runBlocking(Dispatchers.IO) {
+    private fun playlist(vararg channels: String, guide: String = "${server.url}/guide.xml"): Long = runBlocking(Dispatchers.IO) {
         val id = db.playlists().insert(
-            PlaylistEntity(name = "Guide", type = PlaylistType.M3U_URL, url = "${server.url}/list.m3u", epgUrl = "${server.url}/guide.xml")
+            PlaylistEntity(name = "Guide", type = PlaylistType.M3U_URL, url = "${server.url}/list.m3u", epgUrl = guide)
         )
         addChannels(id, *channels)
         id
@@ -134,6 +143,42 @@ class GuideImportTest {
         // What hadn't changed stayed as it was, rather than being written again.
         assertEquals(first[1].id, second[1].id)
         assertEquals(0, staged())
+    }
+
+    private fun xz(text: String): ByteArray =
+        ByteArrayOutputStream().also { out -> XZOutputStream(out, LZMA2Options()).use { it.write(text.toByteArray()) } }.toByteArray()
+
+    /** [xz] made to say it needs 512 MB to unpack: the size is a byte of its first block's header, which ends in a checksum. */
+    private fun needing512Mb(xz: ByteArray): ByteArray = xz.copyOf().also {
+        val header = 12
+        val size = (it[header] + 1) * 4
+        it[header + 4] = 34
+        val sum = CRC32().apply { update(it, header, size - 4) }.value.toInt()
+        ByteBuffer.wrap(it).order(ByteOrder.LITTLE_ENDIAN).putInt(header + size - 4, sum)
+    }
+
+    @Test
+    fun aGuideCompressedWithXzIsImported() {
+        val file = File.createTempFile("guide", ".xml.xz")
+        val pid = playlist("one", "two", guide = "file://${file.path}")
+        file.writeBytes(xz(xmltv(Show("one", start, 60, "News"), Show("two", start, 120, "Cartoons"))))
+        assertEquals(GuideRefresh.Imported(2), refresh(pid))
+        assertEquals(listOf("one: News", "two: Cartoons"), titles(pid))
+        assertEquals(GuideRefresh.Unchanged, refresh(pid))
+
+        // One that would take too much memory is a failed refresh, and the guide stays.
+        file.writeBytes(needing512Mb(xz(xmltv(Show("one", start, 60, "Film")))))
+        val error = assertThrows(IOException::class.java) { refresh(pid) }
+        assertEquals("There isn't enough memory to unpack it", error.message)
+        assertEquals(listOf("one: News", "two: Cartoons"), titles(pid))
+        assertEquals(0, staged())
+
+        // It doesn't keep a playlist's other guides from being imported.
+        guide = xmltv(Show("two", start, 60, "Quiz"))
+        val both = playlist("one", "two", guide = "file://${file.path},${server.url}/guide.xml")
+        assertEquals(GuideRefresh.Imported(1), refresh(both))
+        assertEquals(listOf("two: Quiz"), titles(both))
+        file.delete()
     }
 
     @Test

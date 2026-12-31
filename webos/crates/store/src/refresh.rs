@@ -2,17 +2,21 @@
 
 use crate::Playlist;
 use flate2::bufread::MultiGzDecoder;
+use lzma_rust2::XzReader;
 use playlists::address::{Kind, kind};
 use playlists::m3u::{self, Catchup};
 use playlists::xtream::{self, Account, Login};
 use std::collections::HashMap;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, Error, ErrorKind, Read};
 use std::time::Duration;
 use stream::http::{self, Closer, Source, Version};
 
 /// Some servers take a long while to put a big list together.
 pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
 const LARGEST: u64 = 256 * 1024 * 1024;
+/// The most memory unpacking an XZ file may take, in KB. What it takes is up to whoever made the file:
+/// 65 MB with `xz -9`, the most of its usual settings, however small the file is.
+const XZ_MEMORY: u32 = 80 * 1024;
 const NO_CATEGORY: &str = "Uncategorised";
 /// What the address of a playlist that's a file here starts with.
 pub const SAVED: &str = "file://";
@@ -50,14 +54,24 @@ fn open(address: String, closer: &Closer) -> Result<Box<dyn BufRead>, String> {
     unzipped(body).map_err(|e| e.to_string())
 }
 
-/// Unzips what turns out to be zipped. A zipped file can be zipped again for sending.
+/// Unpacks what turns out to be compressed, with gzip or XZ. It can be zipped again for sending.
 pub(crate) fn unzipped(input: impl Read + 'static) -> std::io::Result<Box<dyn BufRead>> {
     let mut input: Box<dyn BufRead> = Box::new(BufReader::with_capacity(64 * 1024, input));
     for _ in 0..2 {
-        if !input.fill_buf()?.starts_with(&[0x1F, 0x8B]) {
+        let start = input.fill_buf()?;
+        let plain: Box<dyn Read> = if start.starts_with(&[0x1F, 0x8B]) {
+            Box::new(MultiGzDecoder::new(input))
+        } else if start.starts_with(b"\xFD7zXZ\0") {
+            Box::new(XzReader::new_mem_limit(input, true, XZ_MEMORY))
+        } else {
             break;
-        }
-        input = Box::new(BufReader::with_capacity(64 * 1024, MultiGzDecoder::new(input)));
+        };
+        input = Box::new(BufReader::with_capacity(64 * 1024, plain));
+        // Reading the start is what claims the memory.
+        input.fill_buf().map_err(|e| match e.kind() {
+            ErrorKind::OutOfMemory => Error::new(e.kind(), "it takes too much memory to unpack"),
+            _ => e,
+        })?;
     }
     Ok(input)
 }

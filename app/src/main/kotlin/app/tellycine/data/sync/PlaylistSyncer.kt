@@ -6,9 +6,10 @@ import android.util.Log
 import android.util.Xml
 import app.tellycine.core.ContentKind
 import app.tellycine.core.ReleaseDates
-import app.tellycine.core.gunzipIfNeeded
+import app.tellycine.core.TooLittleMemoryException
 import app.tellycine.core.m3u.M3uHeader
 import app.tellycine.core.m3u.M3uParser
+import app.tellycine.core.unzipIfNeeded
 import app.tellycine.core.xmltv.EpgMatcher
 import app.tellycine.core.xmltv.GuideUrls
 import app.tellycine.core.xmltv.XmltvParser
@@ -153,7 +154,7 @@ class PlaylistSyncer(
             dao.deleteCategories(pid)
             dao.deleteEpisodes(pid)
 
-            val entries = file.inputStream().gunzipIfNeeded().bufferedReader().use { reader ->
+            val entries = file.inputStream().unzipIfNeeded().bufferedReader().use { reader ->
                 M3uParser().parse(
                     reader,
                     onHeader = {
@@ -313,7 +314,7 @@ class PlaylistSyncer(
                 val file = files[action] ?: return null
                 failed[action]?.let { return it }
                 return try {
-                    file.inputStream().gunzipIfNeeded().reader(Charsets.UTF_8).buffered(256 * 1024).use(block)
+                    file.inputStream().unzipIfNeeded().reader(Charsets.UTF_8).buffered(256 * 1024).use(block)
                     null
                 } catch (e: NotAListException) {
                     e
@@ -583,11 +584,12 @@ class PlaylistSyncer(
         // Rests by programmes read, kept or not: much of a big guide can be for other channels.
         val pacer = Pacer()
         var read = 0
+        var tooLittleMemory: TooLittleMemoryException? = null
 
         dao.clearStagedProgrammes()
         for (file in files) {
             try {
-                file.inputStream().gunzipIfNeeded().use { input ->
+                file.inputStream().unzipIfNeeded().use { input ->
                     XmltvParser { Xml.newPullParser() }.parse(
                         input,
                         onChannel = { ch -> matcher.onChannel(ch.id, ch.displayNames) },
@@ -625,11 +627,16 @@ class PlaylistSyncer(
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: TooLittleMemoryException) {
+                Log.w(TAG, "Not enough memory to unpack ${file.name}", e)
+                tooLittleMemory = e
             } catch (e: Exception) {
                 // Keep everything parsed up to a malformed section rather than discarding it all.
                 Log.w(TAG, "EPG parse error in ${file.name}", e)
             }
         }
+        // With nothing from any other guide, the one there is stays, and the playlist says why.
+        if (read == 0) tooLittleMemory?.let { throw it }
         if (batch.isNotEmpty()) {
             dao.stageProgrammes(batch)
             stored += batch.size
@@ -668,8 +675,9 @@ class PlaylistSyncer(
         /**
          * Goes up when importing a guide changes, so guides are imported again rather than found
          * unchanged. 2: every category a programme has, not only the first (for the Sports Hub).
+         * 3: guides compressed with XZ, which had been imported as if they were empty.
          */
-        private const val GUIDE_IMPORT_VERSION = 2
+        private const val GUIDE_IMPORT_VERSION = 3
         private const val HOUR = 60 * 60 * 1000L
         const val UNCATEGORIZED = "Uncategorized"
 
