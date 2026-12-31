@@ -1,14 +1,10 @@
 package app.tellycine.screenshots
 
-import androidx.activity.ComponentActivity
-import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.RobolectricDeviceQualifiers
@@ -28,7 +24,7 @@ import org.robolectric.annotation.GraphicsMode
 class PhoneScreenshots {
 
     @get:Rule
-    val compose = createAndroidComposeRule<ComponentActivity>()
+    val compose = screenshotRule()
 
     @Test
     fun captureAll() {
@@ -44,7 +40,7 @@ class PhoneScreenshots {
         d.back()
 
         compose.onNodeWithContentDescription("Search").performClick()
-        compose.onAllNodes(hasSetTextAction()).onFirst().performTextInput("night")
+        d.type("night")
         // Guide programmes come before movies, so they fill the first screen of results.
         d.waitForText("Tonight")
         d.shot("search")

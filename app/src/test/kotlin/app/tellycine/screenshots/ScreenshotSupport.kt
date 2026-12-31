@@ -9,6 +9,8 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import androidx.activity.ComponentActivity
+import androidx.arch.core.executor.ArchTaskExecutor
+import androidx.arch.core.executor.DefaultTaskExecutor
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -16,11 +18,18 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.ExperimentalTestApi
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.AndroidComposeTestRule
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasClickAction
 import androidx.compose.ui.test.hasContentDescription
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.isFocused
 import androidx.compose.ui.test.isRoot
+import androidx.compose.ui.test.isSelectable
 import androidx.compose.ui.test.performSemanticsAction
 import androidx.compose.ui.test.performKeyInput
 import androidx.compose.ui.test.pressKey
@@ -28,6 +37,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.printToString
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.rules.ActivityScenarioRule
@@ -46,10 +56,46 @@ import kotlinx.coroutines.Dispatchers
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.shadows.ShadowDialog
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.StandardTestDispatcher
 import java.io.File
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicInteger
 
 typealias ComposeRule = AndroidComposeTestRule<ActivityScenarioRule<ComponentActivity>, ComponentActivity>
+
+/**
+ * The rule for tests that take screenshots. Compose's usual one carries on wherever a coroutine was
+ * resumed, so what a screen loads was shown from Room's own threads, several at once, and now and then
+ * an update was lost and part of the picture never drawn. This one keeps it on the test's thread, as the
+ * app does. Effects then run as the clock moves rather than at once, so wait for what they do.
+ */
+@OptIn(ExperimentalTestApi::class)
+fun screenshotRule(): ComposeRule = createAndroidComposeRule<ComponentActivity>(StandardTestDispatcher())
+
+/**
+ * Counts the database's work, all of which Room hands to its ArchTaskExecutor, as Compose doesn't wait
+ * for it: it's idle while a screen it has drawn is still loading.
+ */
+private object DatabaseWork : DefaultTaskExecutor() {
+    private val begun = AtomicInteger()
+    private val finished = AtomicInteger()
+
+    /** How much there has been so far. */
+    val count: Int get() = begun.get()
+    /** Whether none is under way. What it was for has been handed its result by then. */
+    val isDone: Boolean get() = finished.get() == begun.get()
+
+    override fun executeOnDiskIO(runnable: Runnable) {
+        begun.incrementAndGet()
+        super.executeOnDiskIO {
+            try {
+                runnable.run()
+            } finally {
+                finished.incrementAndGet()
+            }
+        }
+    }
+}
 
 /**
  * Makes the test device say it's a TV, as the TV qualifiers alone don't, so playing opens the TV's
@@ -69,6 +115,10 @@ class ScreenshotDriver(private val compose: ComposeRule) {
     /** Stands in for the phone's picture-in-picture window, as MainActivity reports it. */
     var inPip by mutableStateOf(false)
     val app: TellycineApp get() = ApplicationProvider.getApplicationContext()
+
+    init {
+        ArchTaskExecutor.getInstance().setDelegate(DatabaseWork)
+    }
 
     /**
      * Starts the phone interface on the demo playlist, after [afterSeed] has had a chance to change
@@ -131,11 +181,26 @@ class ScreenshotDriver(private val compose: ComposeRule) {
      * categories first, and again the menu), then its item is chosen.
      */
     fun tvTab(label: String, expect: String) {
-        back()
-        if (compose.onAllNodes(tvControl(label)).fetchSemanticsNodes().isEmpty()) back()
+        // Not there until Back has closed a screen that covered it.
+        waitFor(tvMenuItem, "the side menu")
+        repeat(2) {
+            if (isShown(tvMenuItem and isFocused())) return@repeat
+            val from = focused()
+            back()
+            compose.waitUntil(15_000) { focused() != from }
+            compose.waitForIdle()
+        }
         tvClick(label)
         waitForText(expect)
     }
+
+    /** An item of the TV side menu, whose names only show while it's open. */
+    private val tvMenuItem = isSelectable() and hasAnyAncestor(SemanticsMatcher.keyIsDefined(SemanticsProperties.SelectableGroup))
+
+    private fun focused(): Int? = compose.onAllNodes(isFocused()).fetchSemanticsNodes().firstOrNull()?.id
+
+    private fun isShown(matcher: SemanticsMatcher, useUnmergedTree: Boolean = false) =
+        compose.onAllNodes(matcher, useUnmergedTree).fetchSemanticsNodes().isNotEmpty()
 
     private fun tvControl(text: String) = (hasText(text, substring = true) or hasContentDescription(text, substring = true)) and hasClickAction()
 
@@ -166,7 +231,7 @@ class ScreenshotDriver(private val compose: ComposeRule) {
 
     private fun waitFor(matcher: SemanticsMatcher, what: String, useUnmergedTree: Boolean = false, timeoutMs: Long = 15_000) {
         try {
-            compose.waitUntil(timeoutMs) { compose.onAllNodes(matcher, useUnmergedTree).fetchSemanticsNodes().isNotEmpty() }
+            compose.waitUntil(timeoutMs) { isShown(matcher, useUnmergedTree) }
         } catch (e: Throwable) {
             // Include what is on screen, so CI logs show why it never appeared.
             val tree = runCatching { compose.onRoot().printToString(maxDepth = 30) }.getOrElse { "<no tree: $it>" }
@@ -181,23 +246,49 @@ class ScreenshotDriver(private val compose: ComposeRule) {
         compose.waitForIdle()
     }
 
+    /** Opens a screen from the phone's tabs, once Back has closed any screen that covered them. */
     fun openTab(label: String, expect: String) {
-        click(label)
+        // The tab itself, as other screens have the same words: search can be narrowed to Movies.
+        val tab = hasText(label) and SemanticsMatcher.expectValue(SemanticsProperties.Role, Role.Tab)
+        waitFor(tab, "the tab \"$label\"")
+        compose.onNode(tab).performClick()
         waitForText(expect)
     }
 
-    /** Presses Back: on the topmost dialog or panel if one is open, otherwise on the screen. */
+    /** Types into the first text field, once there is one. */
+    fun type(text: String) {
+        waitFor(hasSetTextAction(), "a text field")
+        compose.onAllNodes(hasSetTextAction()).onFirst().performTextInput(text)
+    }
+
+    /**
+     * Presses Back: on the topmost dialog or panel if one is open, which it waits to see closed,
+     * otherwise on the screen.
+     */
     fun back() {
-        compose.runOnUiThread {
-            val dialog = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }
-            if (dialog != null) dialog.onBackPressed() else compose.activity.onBackPressedDispatcher.onBackPressed()
-        }
+        val dialog = ShadowDialog.getLatestDialog()?.takeIf { it.isShowing }
+        compose.runOnUiThread { if (dialog != null) dialog.onBackPressed() else compose.activity.onBackPressedDispatcher.onBackPressed() }
+        if (dialog != null) compose.waitUntil(15_000) { !dialog.isShowing }
         compose.waitForIdle()
     }
 
+    /**
+     * Waits until the screen shows all it loads and has come to rest: until a second of its time goes by
+     * without it asking the database for anything more, as showing one thing can start loading another.
+     */
+    private fun waitForLoaded() {
+        compose.waitUntil(15_000) {
+            val before = DatabaseWork.count
+            compose.waitUntil(15_000) { DatabaseWork.isDone }
+            compose.waitForIdle()
+            compose.mainClock.advanceTimeBy(1_000)
+            compose.waitForIdle()
+            DatabaseWork.count == before
+        }
+    }
+
     fun shot(name: String) {
-        compose.mainClock.advanceTimeBy(1_000)
-        compose.waitForIdle()
+        waitForLoaded()
         val file = File("../docs/images/screens/$name.png")
         captureScreenRoboImage(file.path)
         roundCorners(file)
@@ -208,8 +299,7 @@ class ScreenshotDriver(private val compose: ComposeRule) {
      * square corners and no transparency, which Play doesn't accept.
      */
     fun storeShot(path: String) {
-        compose.mainClock.advanceTimeBy(1_000)
-        compose.waitForIdle()
+        waitForLoaded()
         val file = File("../$STORE_IMAGES/$path.png")
         file.parentFile?.mkdirs()
         captureScreenRoboImage(file.path)

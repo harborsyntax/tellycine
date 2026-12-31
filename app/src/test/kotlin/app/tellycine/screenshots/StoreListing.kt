@@ -1,6 +1,5 @@
 package app.tellycine.screenshots
 
-import androidx.activity.ComponentActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -19,15 +18,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.test.hasSetTextAction
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithContentDescription
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -57,7 +53,7 @@ import org.robolectric.annotation.GraphicsMode
 @Config(qualifiers = "w360dp-h640dp-port-xxhdpi")
 class StorePhoneScreenshots {
     @get:Rule
-    val compose = createAndroidComposeRule<ComponentActivity>()
+    val compose = screenshotRule()
 
     @Test
     fun capture() {
@@ -101,7 +97,7 @@ class StorePhoneScreenshots {
 @Config(qualifiers = "w1280dp-h720dp-land-xhdpi")
 class StoreTabletScreenshots {
     @get:Rule
-    val compose = createAndroidComposeRule<ComponentActivity>()
+    val compose = screenshotRule()
 
     @Test
     fun capture() {
@@ -119,7 +115,7 @@ class StoreTabletScreenshots {
         d.storeShot("tenInchScreenshots/2_movies")
 
         compose.onNodeWithContentDescription("Search").performClick()
-        compose.onAllNodes(hasSetTextAction()).onFirst().performTextInput("night")
+        d.type("night")
         d.waitForText("Tonight")
         d.storeShot("tenInchScreenshots/3_search")
         d.back()
@@ -135,7 +131,7 @@ class StoreTabletScreenshots {
 @Config(qualifiers = "w960dp-h540dp-land-television-xhdpi")
 class StoreTvScreenshots {
     @get:Rule
-    val compose = createAndroidComposeRule<ComponentActivity>()
+    val compose = screenshotRule()
 
     @Test
     fun capture() {
@@ -179,7 +175,7 @@ class StoreTvScreenshots {
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class StoreGraphics {
     @get:Rule
-    val compose = createAndroidComposeRule<ComponentActivity>()
+    val compose = screenshotRule()
 
     /** 1024 × 500, shown at the top of the listing. */
     @Test

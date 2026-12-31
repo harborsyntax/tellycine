@@ -1,8 +1,6 @@
 package app.tellycine.screenshots
 
-import androidx.activity.ComponentActivity
 import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -21,7 +19,7 @@ import org.robolectric.annotation.GraphicsMode
 class SportsScreenshots {
 
     @get:Rule
-    val compose = createAndroidComposeRule<ComponentActivity>()
+    val compose = screenshotRule()
 
     @Test
     @Config(sdk = [34], qualifiers = RobolectricDeviceQualifiers.Pixel7)
