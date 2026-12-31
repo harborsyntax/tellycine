@@ -1,8 +1,6 @@
 package app.tellycine.screenshots
 
-import androidx.activity.ComponentActivity
 import androidx.compose.ui.input.key.Key
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -26,7 +24,7 @@ import org.robolectric.annotation.GraphicsMode
 class TvPlayerScreenshots {
 
     @get:Rule
-    val compose = createAndroidComposeRule<ComponentActivity>()
+    val compose = screenshotRule()
 
     @Test
     fun capture() {

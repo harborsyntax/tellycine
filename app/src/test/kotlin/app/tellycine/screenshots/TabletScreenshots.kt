@@ -1,7 +1,5 @@
 package app.tellycine.screenshots
 
-import androidx.activity.ComponentActivity
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.github.takahirom.roborazzi.RobolectricDeviceQualifiers
 import org.junit.Rule
@@ -17,7 +15,7 @@ import org.robolectric.annotation.GraphicsMode
 class TabletScreenshots {
 
     @get:Rule
-    val compose = createAndroidComposeRule<ComponentActivity>()
+    val compose = screenshotRule()
 
     @Test
     fun captureAll() {
