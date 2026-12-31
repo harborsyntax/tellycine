@@ -36,6 +36,7 @@ import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.zip.CRC32
+import java.util.zip.GZIPOutputStream
 import kotlin.concurrent.thread
 
 /** Refreshing a TV guide: staged and swapped in, at low priority, and skipped when it hasn't changed. */
@@ -178,6 +179,63 @@ class GuideImportTest {
         val both = playlist("one", "two", guide = "file://${file.path},${server.url}/guide.xml")
         assertEquals(GuideRefresh.Imported(1), refresh(both))
         assertEquals(listOf("two: Quiz"), titles(both))
+        file.delete()
+    }
+
+    /** [text] compressed with gzip, but cut off after it. */
+    private fun cutOff(text: String): ByteArray =
+        ByteArrayOutputStream().also { out -> GZIPOutputStream(out, true).apply { write(text.toByteArray()); flush() } }.toByteArray()
+
+    @Test
+    fun aGuideThatCantBeReadLeavesTheOneThereWas() {
+        val file = File.createTempFile("guide", ".xml")
+        val pid = playlist("one", "two", guide = "file://${file.path}")
+        val good = xmltv(Show("one", start, 60, "News"), Show("two", start, 120, "Cartoons")).toByteArray()
+        file.writeBytes(good)
+        refresh(pid)
+        val before = rows(pid).map { it.id }
+
+        val someoneElses = xmltv(*Array(2000) { Show("three", start + it * MINUTE, 1, "Film") })
+        for ((what, bad, why) in listOf(
+            Triple("a login page", "<html><body><p>Please log in<br></body></html>".toByteArray(), "There are no programmes in it"),
+            Triple("nothing", ByteArray(0), "There are no programmes in it"),
+            Triple("an empty guide", "<tv></tv>".toByteArray(), "There are no programmes in it"),
+            Triple("one cut off at the start", cutOff("<tv>"), "It couldn't be read"),
+            Triple("one cut off before these channels", cutOff(someoneElses), "It couldn't be read"),
+        )) {
+            file.writeBytes(bad)
+            // And it isn't taken for unchanged the next time.
+            repeat(2) {
+                val error = assertThrows(what, IOException::class.java) { refresh(pid) }
+                assertEquals(what, why, error.message)
+                assertEquals(what, before, rows(pid).map { it.id })
+                assertEquals(0, staged())
+            }
+        }
+
+        file.writeBytes(good)
+        assertEquals(GuideRefresh.Unchanged, refresh(pid))
+        // What comes before a mistake is kept.
+        file.writeBytes(cutOff(xmltv(Show("one", start, 60, "Film")) + " ".repeat(200_000)))
+        assertEquals(GuideRefresh.Imported(1), refresh(pid))
+        assertEquals(listOf("one: Film"), titles(pid))
+        file.delete()
+    }
+
+    @Test
+    fun oneOfSeveralGuidesThatCantBeReadIsTriedAgain() {
+        val file = File.createTempFile("guide", ".xml")
+        val pid = playlist("one", "two", guide = "${server.url}/guide.xml,file://${file.path}")
+        guide = xmltv(Show("one", start, 60, "News"))
+        file.writeText("<html><body><p>Please log in<br></body></html>")
+        repeat(2) {
+            assertEquals(GuideRefresh.Imported(1), refresh(pid))
+            assertEquals(listOf("one: News"), titles(pid))
+        }
+        file.writeText(xmltv(Show("two", start, 120, "Cartoons")))
+        assertEquals(GuideRefresh.Imported(2), refresh(pid))
+        assertEquals(listOf("one: News", "two: Cartoons"), titles(pid))
+        assertEquals(GuideRefresh.Unchanged, refresh(pid))
         file.delete()
     }
 

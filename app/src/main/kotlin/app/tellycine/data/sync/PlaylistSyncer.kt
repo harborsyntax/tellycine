@@ -489,7 +489,8 @@ class PlaylistSyncer(
         // Whether the guide imported last time can still be the one these would import.
         val maybeUnchanged = playlist.epgInputs == inputs && !playlist.epgTrimmed && sources.all { it in before }
 
-        val files = ArrayList<File>()
+        // Each guide downloaded, by its address.
+        val files = LinkedHashMap<String, File>()
         try {
             val downloads = LinkedHashMap<String, GuideSourceEntity>()
             /**
@@ -504,7 +505,7 @@ class PlaylistSyncer(
                     val got = downloader.download(url, file, playlist.userAgent, since, throttle::pace) { read, total ->
                         report("Downloading $label… ${formatBytes(read)}", total?.let { read.toFloat() / it })
                     } ?: return false
-                    files += file
+                    files[url] = file
                     downloads[url] = GuideSourceEntity(pid, url, got.version.etag, got.version.lastModified, got.sha256)
                     true
                 } catch (e: CancellationException) {
@@ -532,7 +533,7 @@ class PlaylistSyncer(
 
             report("Importing TV guide…", null)
             val job = currentCoroutineContext().job
-            val staged = withContext(importer) { stageEpg(pid, files, wanted, catchupDays, days, job, report) }
+            val staged = withContext(importer) { stageEpg(pid, files.values, wanted, catchupDays, days, job, report) }
 
             // Swapped in at normal priority, as the rest of the app waits for it; but while something
             // plays, at background priority, as the player comes first.
@@ -543,27 +544,30 @@ class PlaylistSyncer(
                     dao.deleteUnstagedProgrammes(pid)
                     dao.insertStagedProgrammes(pid)
                     dao.deleteGuideSources(pid)
-                    dao.insertGuideSources(downloads.values.toList())
+                    // One there was nothing in isn't noted, so it's tried again next time.
+                    dao.insertGuideSources(downloads.filterKeys { files[it] !in staged.empty }.values.toList())
                     playlists.setGuideImported(pid, System.currentTimeMillis(), staged.programmes, inputs, staged.trimmed, staged.coveredUntil)
                 }
             }
             GuideRefresh.Imported(staged.programmes)
         } finally {
-            files.forEach { it.delete() }
+            files.values.forEach { it.delete() }
             dao.clearStagedProgrammes()
         }
     }
 
-    /** What [stageEpg] staged. */
-    private class StagedGuide(val programmes: Int, val trimmed: Boolean, val coveredUntil: Long?)
+    /** What [stageEpg] staged, and which files had no programmes that could be read, for any channel. */
+    private class StagedGuide(val programmes: Int, val trimmed: Boolean, val coveredUntil: Long?, val empty: Set<File>)
 
     /**
      * Reads the guides in [files] into programmes_staging, a few thousand programmes at a time,
      * each lot committed on its own: nothing waits for the database for long while a big guide is
      * read, and the guide shown stays as it was until the staged one is swapped in.
+     *
+     * Throws if there's nothing to swap in because they couldn't be read, or have no programmes.
      */
     private fun stageEpg(
-        pid: Long, files: List<File>, wanted: Set<String>, catchupDays: Map<String, Int>, days: Int, job: Job,
+        pid: Long, files: Collection<File>, wanted: Set<String>, catchupDays: Map<String, Int>, days: Int, job: Job,
         report: ProgressReporter,
     ): StagedGuide {
         val now = System.currentTimeMillis()
@@ -584,10 +588,12 @@ class PlaylistSyncer(
         // Rests by programmes read, kept or not: much of a big guide can be for other channels.
         val pacer = Pacer()
         var read = 0
-        var tooLittleMemory: TooLittleMemoryException? = null
+        val empty = HashSet<File>()
+        var trouble: IOException? = null
 
         dao.clearStagedProgrammes()
         for (file in files) {
+            val readBefore = read
             try {
                 file.inputStream().unzipIfNeeded().use { input ->
                     XmltvParser { Xml.newPullParser() }.parse(
@@ -629,21 +635,23 @@ class PlaylistSyncer(
                 throw e
             } catch (e: TooLittleMemoryException) {
                 Log.w(TAG, "Not enough memory to unpack ${file.name}", e)
-                tooLittleMemory = e
+                trouble = e
             } catch (e: Exception) {
                 // Keep everything parsed up to a malformed section rather than discarding it all.
                 Log.w(TAG, "EPG parse error in ${file.name}", e)
+                if (trouble == null) trouble = IOException("It couldn't be read", e)
             }
+            if (read == readBefore) empty += file
         }
-        // With nothing from any other guide, the one there is stays, and the playlist says why.
-        if (read == 0) tooLittleMemory?.let { throw it }
         if (batch.isNotEmpty()) {
             dao.stageProgrammes(batch)
             stored += batch.size
         }
+        // The guide there is stays, and the playlist says why.
+        if (read == 0 || stored == 0 && trouble != null) throw trouble ?: IOException("There are no programmes in it")
         // Until when three in four channels with a guide have one.
         val coveredUntil = ends.values.sorted().let { it.getOrNull(it.size / 4) }
-        return StagedGuide(stored, trimmed, coveredUntil)
+        return StagedGuide(stored, trimmed, coveredUntil, empty)
     }
 
     private fun ContentKind.label() = when (this) {
