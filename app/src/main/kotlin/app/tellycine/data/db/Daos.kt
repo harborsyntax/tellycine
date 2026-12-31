@@ -129,6 +129,18 @@ interface ContentDao {
     @Query("DELETE FROM episodes WHERE playlistId = :playlistId")
     fun deleteEpisodes(playlistId: Long)
 
+    @Query("DELETE FROM streams WHERE playlistId = :playlistId AND kind = :kind")
+    fun deleteStreams(playlistId: Long, kind: ContentKind)
+
+    @Query("DELETE FROM categories WHERE playlistId = :playlistId AND kind = :kind")
+    fun deleteCategories(playlistId: Long, kind: ContentKind)
+
+    @Query("SELECT COUNT(*) FROM streams WHERE playlistId = :playlistId AND kind = :kind")
+    fun countStreams(playlistId: Long, kind: ContentKind): Int
+
+    @Query("SELECT * FROM categories WHERE playlistId = :playlistId AND kind = :kind ORDER BY sortOrder")
+    fun categories(playlistId: Long, kind: ContentKind): List<CategoryEntity>
+
     @Query("DELETE FROM programmes WHERE playlistId = :playlistId")
     fun deleteProgrammes(playlistId: Long)
 

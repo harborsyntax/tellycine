@@ -1,5 +1,6 @@
 package app.tellycine.core
 
+import app.tellycine.core.xtream.NotAListException
 import app.tellycine.core.xtream.XtreamApi
 import app.tellycine.core.xtream.XtreamCategory
 import app.tellycine.core.xtream.XtreamItem
@@ -7,6 +8,7 @@ import app.tellycine.core.xtream.XtreamParser
 import app.tellycine.core.xtream.XtreamUrls
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -76,6 +78,28 @@ class XtreamParserTest {
         val cats = ArrayList<XtreamCategory>()
         parser.parseCategories("""{"a":{"category_id":"1","category_name":"News","parent_id":0}}""".reader()) { cats += it }
         assertEquals(listOf(XtreamCategory("1", "News", null)), cats)
+    }
+
+    @Test
+    fun tellsAListFromSomethingElse() {
+        fun items(answer: String): List<String> {
+            val ids = ArrayList<String>()
+            parser.parseItems(answer.reader()) { ids += it.id }
+            return ids
+        }
+        // Lists, some with nothing in them, as panels write that.
+        assertEquals(listOf("1"), items("""[{"stream_id":1},{"name":"No id"},"stray"]"""))
+        assertEquals(listOf("1", "2"), items("""{"1":{"stream_id":1},"2":{"stream_id":2}}"""))
+        for (nothing in listOf("[]", "{}", "null", "false")) assertEquals(emptyList<String>(), items(nothing))
+
+        // A web page, an error, a playlist, or nothing at all.
+        for (other in listOf(
+            "<!DOCTYPE html>\n<html><body>[Sign in]</body></html>", "", "  \n", "Too many requests", "404", "true", "]", "#EXTM3U\n",
+            """{"user_info":{"auth":0}}""", """{"error":"not found"}""", """[{"error":"not found"}]""", """["error"]""",
+        )) {
+            assertThrows(other, NotAListException::class.java) { items(other) }
+            assertThrows(other, NotAListException::class.java) { parser.parseCategories(other.reader()) {} }
+        }
     }
 
     @Test

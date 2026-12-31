@@ -12,6 +12,7 @@ import app.tellycine.core.m3u.M3uParser
 import app.tellycine.core.xmltv.EpgMatcher
 import app.tellycine.core.xmltv.GuideUrls
 import app.tellycine.core.xmltv.XmltvParser
+import app.tellycine.core.xtream.NotAListException
 import app.tellycine.core.xtream.XtreamAccount
 import app.tellycine.core.xtream.XtreamItem
 import app.tellycine.core.xtream.XtreamParser
@@ -39,7 +40,9 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
+import java.io.Reader
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 typealias ProgressReporter = (message: String, fraction: Float?) -> Unit
@@ -70,6 +73,8 @@ sealed interface GuideRefresh {
  * Large sources are first downloaded to a temporary file and then imported. A playlist is
  * imported in a single database transaction: thanks to WAL mode the UI keeps showing the previous
  * data until the import commits, and a failed import never leaves a half-empty playlist behind.
+ * A playlist with nothing in it, or something else sent instead of one, is a failed import. An
+ * Xtream account's movies or series stay as they were when only their list couldn't be loaded.
  * A guide, often far bigger, is staged first and then swapped in, in a short transaction ([syncEpg]).
  */
 class PlaylistSyncer(
@@ -148,7 +153,7 @@ class PlaylistSyncer(
             dao.deleteCategories(pid)
             dao.deleteEpisodes(pid)
 
-            file.inputStream().gunzipIfNeeded().bufferedReader().use { reader ->
+            val entries = file.inputStream().gunzipIfNeeded().bufferedReader().use { reader ->
                 M3uParser().parse(
                     reader,
                     onHeader = {
@@ -224,6 +229,11 @@ class PlaylistSyncer(
                     if (processed % BATCH == 0) pacer.step()
                 }
             }
+            // Nothing to replace the old channels with, such as a login page sent instead of the
+            // playlist: they stay, as this undoes the transaction.
+            if (processed == 0) {
+                throw IOException(if (entries == 0 && header == null) "That isn't a playlist" else "There are no live channels in it")
+            }
             if (streams.isNotEmpty()) dao.insertStreams(streams)
             if (episodes.isNotEmpty()) dao.insertEpisodes(episodes)
             dao.insertCategories(categories.map { (key, v) ->
@@ -265,6 +275,7 @@ class PlaylistSyncer(
                 emptyList()
             }
         val files = endpoints.associateWith { File(tempDir, "xtream-${playlist.id}-$it.json") }
+        val failed = ConcurrentHashMap<String, Exception>()
         try {
             var done = 0
             report("Downloading channels, movies and series…", 0f)
@@ -279,7 +290,7 @@ class PlaylistSyncer(
                             // Live TV is essential; VOD/series are optional on many accounts.
                             if (action.startsWith("get_live")) throw e
                             Log.w(TAG, "Xtream $action failed", e)
-                            files.getValue(action).writeText("[]")
+                            failed[action] = e
                         }
                         synchronized(files) {
                             done++
@@ -294,12 +305,26 @@ class PlaylistSyncer(
             val counts = IntArray(ContentKind.entries.size)
             val pid = playlist.id
 
+            // Whether what's there came from this server and login: this is what the last refresh stored.
+            val sameAccount = playlist.detectedEpgUrl == urls.xmltv()
+
+            /** Reads the list [action] gave. Returns why it couldn't be, or null if it could, or wasn't wanted. */
+            fun read(action: String, block: (Reader) -> Unit): Exception? {
+                val file = files[action] ?: return null
+                failed[action]?.let { return it }
+                return try {
+                    file.inputStream().gunzipIfNeeded().reader(Charsets.UTF_8).buffered(256 * 1024).use(block)
+                    null
+                } catch (e: NotAListException) {
+                    e
+                }
+            }
+
             withContext(importer) { db.runInTransaction {
                 val pacer = Pacer()
                 val firstSeen = FirstSeen(db, pid)
-                dao.deleteStreams(pid)
-                dao.deleteCategories(pid)
-                dao.deleteEpisodes(pid)
+                var imported = 0
+                var unread: ContentKind? = null
 
                 for ((kind, catAction, itemsAction) in listOf(
                     Triple(ContentKind.LIVE, "get_live_categories", "get_live_streams"),
@@ -307,14 +332,29 @@ class PlaylistSyncer(
                     Triple(ContentKind.SERIES, "get_series_categories", "get_series"),
                 )) {
                     val categoryNames = LinkedHashMap<String, String>()
-                    readJson(files[catAction]) { reader ->
+                    val noCategories = read(catAction) { reader ->
                         parser.parseCategories(reader) { categoryNames[it.id] = it.name }
+                    }
+                    if (noCategories != null) {
+                        Log.w(TAG, "Xtream $catAction couldn't be read: using the names it had", noCategories)
+                        if (sameAccount) dao.categories(pid, kind).forEach { categoryNames[it.categoryId] = it.name }
+                    }
+
+                    // The old ones go once there's a list to replace them.
+                    var replaced = false
+                    fun replace() {
+                        if (replaced) return
+                        replaced = true
+                        dao.deleteStreams(pid, kind)
+                        dao.deleteCategories(pid, kind)
+                        if (kind == ContentKind.SERIES) dao.deleteEpisodes(pid)
                     }
                     val categoryCounts = HashMap<String, Int>()
                     val batch = ArrayList<StreamEntity>(BATCH)
-                    readJson(files[itemsAction]) { reader ->
+                    val noItems = read(itemsAction) { reader ->
                         parser.parseItems(reader) { item ->
                             if (!job.isActive) throw CancellationException("Sync cancelled")
+                            replace()
                             val categoryId = item.categoryId?.takeIf { it in categoryNames }
                             if (categoryId != null) categoryCounts[categoryId] = (categoryCounts[categoryId] ?: 0) + 1
                             batch += item.toEntity(pid, kind, counts[kind.ordinal]++, categoryId, urls, liveExt)
@@ -324,6 +364,17 @@ class PlaylistSyncer(
                             }
                         }
                     }
+                    if (noItems != null) {
+                        // As with a failed download, live TV is essential, and the others are optional.
+                        if (kind == ContentKind.LIVE) throw IOException(notAList(kind), noItems)
+                        unread = unread ?: kind
+                        if (sameAccount) {
+                            Log.w(TAG, "Xtream $itemsAction couldn't be read: keeping what was there", noItems)
+                            counts[kind.ordinal] = dao.countStreams(pid, kind)
+                            continue
+                        }
+                    }
+                    replace()
                     if (batch.isNotEmpty()) dao.insertStreams(batch)
                     dao.insertCategories(
                         categoryNames.entries.filter { (categoryCounts[it.key] ?: 0) > 0 }
@@ -331,7 +382,15 @@ class PlaylistSyncer(
                                 CategoryEntity(pid, kind, id, name, index, categoryCounts[id] ?: 0)
                             }
                     )
+                    imported += counts[kind.ordinal]
                     report("Imported ${"%,d".format(counts[kind.ordinal])} ${kind.label()}", null)
+                }
+                // Nothing to replace the old ones with: they stay, as this undoes the transaction.
+                if (imported == 0) {
+                    throw IOException(
+                        unread?.let(::notAList)
+                            ?: if (playlist.vodEnabled) "There are no live channels, movies or series in it" else "There are no live channels in it"
+                    )
                 }
                 firstSeen.restore()
             } }
@@ -378,10 +437,7 @@ class PlaylistSyncer(
         tmdbId = tmdbId,
     )
 
-    private inline fun readJson(file: File?, block: (java.io.Reader) -> Unit) {
-        if (file == null || !file.exists() || file.length() == 0L) return
-        file.inputStream().gunzipIfNeeded().reader(Charsets.UTF_8).buffered(256 * 1024).use(block)
-    }
+    private fun notAList(kind: ContentKind) = "The server didn't send a list of ${kind.label()}"
 
     // ------------------------------------------------------------------------------------
     // EPG

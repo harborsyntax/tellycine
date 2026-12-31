@@ -33,7 +33,11 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # Robolectric downloads its Android library itself, outside Gradle's cache, and Maven Central often
+      # turns GitHub's machines away (429). So it comes from Google's mirror of Maven Central.
       - name: Render screenshots
+        env:
+          JAVA_TOOL_OPTIONS: -Drobolectric.dependency.repo.url=https://maven-central.storage-download.googleapis.com/maven2
         run: ./gradlew --no-daemon :app:testDebugUnitTest --tests '*Screenshots*' --tests '*StoreGraphics*'
 
       - name: Upload test report on failure

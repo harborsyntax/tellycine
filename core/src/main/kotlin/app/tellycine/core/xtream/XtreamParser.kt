@@ -4,7 +4,13 @@ import app.tellycine.core.ReleaseDates
 import app.tellycine.core.YouTube
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
+import com.google.gson.stream.MalformedJsonException
+import java.io.EOFException
+import java.io.IOException
 import java.io.Reader
+
+/** What a server sent instead of a list: a web page, an error, or nothing at all. */
+class NotAListException : IOException("The server's answer isn't a list")
 
 /**
  * Streaming parser for the Xtream Codes `player_api.php` JSON API.
@@ -46,9 +52,10 @@ class XtreamParser {
         return if ((user as? Map<*, *>)?.int("auth") == 1) XtreamApi.WORKS else XtreamApi.OFFERED
     }
 
+    /** Parses `get_live_categories` and the like. Throws [NotAListException] if it isn't a list. */
     fun parseCategories(reader: Reader, onCategory: (XtreamCategory) -> Unit) {
         forEachObject(reader) { obj ->
-            val id = obj.str("category_id") ?: return@forEachObject
+            val id = obj.str("category_id") ?: return@forEachObject false
             onCategory(
                 XtreamCategory(
                     id = id,
@@ -56,13 +63,17 @@ class XtreamParser {
                     parentId = obj.str("parent_id")?.takeIf { it != "0" },
                 )
             )
+            true
         }
     }
 
-    /** Parses `get_live_streams`, `get_vod_streams` or `get_series`. */
+    /**
+     * Parses `get_live_streams`, `get_vod_streams` or `get_series`. Throws [NotAListException] if it
+     * isn't a list, in which case [onItem] hasn't been called.
+     */
     fun parseItems(reader: Reader, onItem: (XtreamItem) -> Unit) {
         forEachObject(reader) { obj ->
-            val id = obj.str("stream_id") ?: obj.str("series_id") ?: return@forEachObject
+            val id = obj.str("stream_id") ?: obj.str("series_id") ?: return@forEachObject false
             onItem(
                 XtreamItem(
                     id = id,
@@ -86,6 +97,7 @@ class XtreamParser {
                     tmdbId = obj.tmdbId(),
                 )
             )
+            true
         }
     }
 
@@ -173,30 +185,47 @@ class XtreamParser {
     /**
      * Iterates the objects of a top level array without materialising the whole array.
      * Also copes with panels that return an object keyed by id instead of an array.
+     *
+     * [block] says whether it could use the object. Something with nothing in it that could be used,
+     * such as `{"user_info":{"auth":0}}`, isn't a list, but one with nothing in it is.
      */
-    private fun forEachObject(reader: Reader, block: (Map<*, *>) -> Unit) {
+    private fun forEachObject(reader: Reader, block: (Map<*, *>) -> Boolean) {
         JsonReader(reader).use { json ->
             json.isLenient = true
-            when (json.peek()) {
+            var values = 0
+            var used = 0
+            fun next() {
+                val value = readValue(json)
+                values++
+                if (value is Map<*, *> && block(value)) used++
+            }
+            val start = try {
+                json.peek()
+            } catch (_: EOFException) {
+                throw NotAListException()
+            } catch (_: MalformedJsonException) {
+                throw NotAListException()
+            }
+            when (start) {
                 JsonToken.BEGIN_ARRAY -> {
                     json.beginArray()
-                    while (json.hasNext()) {
-                        val value = readValue(json)
-                        if (value is Map<*, *>) block(value)
-                    }
+                    while (json.hasNext()) next()
                     json.endArray()
                 }
                 JsonToken.BEGIN_OBJECT -> {
                     json.beginObject()
                     while (json.hasNext()) {
                         json.nextName()
-                        val value = readValue(json)
-                        if (value is Map<*, *>) block(value)
+                        next()
                     }
                     json.endObject()
                 }
-                else -> json.skipValue()
+                // How some panels say there's nothing.
+                JsonToken.NULL -> json.nextNull()
+                JsonToken.BOOLEAN -> if (json.nextBoolean()) throw NotAListException()
+                else -> throw NotAListException()
             }
+            if (values > 0 && used == 0) throw NotAListException()
         }
     }
 
