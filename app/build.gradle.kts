@@ -17,8 +17,8 @@ android {
         minSdk = 26
         // Google Play requires API 36 for new apps and updates from 31 August 2026.
         targetSdk = 36
-        versionCode = 37
-        versionName = "1.20.2"
+        versionCode = 38
+        versionName = "1.21.0"
         vectorDrawables.useSupportLibrary = true
 
         // Tellycine's own TMDB key, used unless people add theirs. CI provides it through the
