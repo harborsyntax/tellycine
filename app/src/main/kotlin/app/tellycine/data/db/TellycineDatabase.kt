@@ -26,7 +26,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         SportAiringEntity::class,
         SportIndexEntity::class,
     ],
-    version = 8,
+    version = 9,
     exportSchema = true,
 )
 abstract class TellycineDatabase : RoomDatabase() {
@@ -184,6 +184,14 @@ abstract class TellycineDatabase : RoomDatabase() {
             }
         }
 
-        val MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
+        /** Channels' `Origin` headers and ClearKey keys, filled in when the playlist is next refreshed. */
+        val MIGRATION_8_9 = object : Migration(8, 9) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `streams` ADD COLUMN `origin` TEXT")
+                db.execSQL("ALTER TABLE `streams` ADD COLUMN `drm` TEXT")
+            }
+        }
+
+        val MIGRATIONS = arrayOf(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9)
     }
 }

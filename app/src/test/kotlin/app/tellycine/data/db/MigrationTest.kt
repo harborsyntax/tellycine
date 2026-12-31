@@ -92,6 +92,8 @@ class MigrationTest {
             // 1.17: the Sports Hub finds sport in the guide once it's opened.
             db.query("SELECT COUNT(*) FROM sport_airings").use { it.moveToFirst(); assertEquals(0, it.getInt(0)) }
             db.query("SELECT COUNT(*) FROM sport_index").use { it.moveToFirst(); assertEquals(0, it.getInt(0)) }
+            // Nothing known about protected channels until the next refresh.
+            db.query("SELECT COUNT(*) FROM streams WHERE origin IS NOT NULL OR drm IS NOT NULL").use { it.moveToFirst(); assertEquals(0, it.getInt(0)) }
         } finally {
             room.close()
         }

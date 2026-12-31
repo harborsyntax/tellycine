@@ -214,6 +214,8 @@ class PlaylistSyncer(
                             catchupSource = catchupSource,
                             userAgent = e.userAgent,
                             referrer = e.referrer,
+                            origin = if (live) e.origin else null,
+                            drm = if (live) e.drm?.encode() else null,
                             year = year,
                             released = year,
                         )

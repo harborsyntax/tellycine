@@ -28,6 +28,10 @@ data class PlayRequest(
      * [url], so resume points stay with the title and the TV can still fetch the stream.
      */
     val localUri: String? = null,
+    /** Sent as `Origin`. */
+    val origin: String? = null,
+    /** How it's protected ([app.tellycine.core.m3u.StreamDrm.encode]), for live channels whose playlist says. */
+    val drm: String? = null,
 ) {
     val isLive get() = kind == ContentKind.LIVE && !catchup
 
@@ -51,6 +55,8 @@ data class PlayRequest(
         .putExtra(EXTRA_CATCHUP, catchup)
         .putExtra(EXTRA_API_KEY, apiKey)
         .putExtra(EXTRA_LOCAL_URI, localUri)
+        .putExtra(EXTRA_ORIGIN, origin)
+        .putExtra(EXTRA_DRM, drm)
 
     companion object {
         private const val EXTRA_PLAYLIST = "playlist"
@@ -68,6 +74,8 @@ data class PlayRequest(
         private const val EXTRA_CATCHUP = "catchup"
         private const val EXTRA_API_KEY = "api_key"
         private const val EXTRA_LOCAL_URI = "local_uri"
+        private const val EXTRA_ORIGIN = "origin"
+        private const val EXTRA_DRM = "drm"
 
         fun fromIntent(intent: Intent): PlayRequest? {
             val url = intent.getStringExtra(EXTRA_URL) ?: return null
@@ -87,6 +95,8 @@ data class PlayRequest(
                 catchup = intent.getBooleanExtra(EXTRA_CATCHUP, false),
                 apiKey = intent.getStringExtra(EXTRA_API_KEY),
                 localUri = intent.getStringExtra(EXTRA_LOCAL_URI),
+                origin = intent.getStringExtra(EXTRA_ORIGIN),
+                drm = intent.getStringExtra(EXTRA_DRM),
             )
         }
     }

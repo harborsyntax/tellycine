@@ -15,7 +15,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Starts playback with the user's default player: the built-in one, or another app.
- * Requests that need an auth header (Dispatcharr recordings) always use the built-in player,
+ * Requests that need an auth header (Dispatcharr recordings) or keys always use the built-in player,
  * as does everything while a Chromecast is connected. Downloaded movies and episodes play from
  * the device, in the built-in player. On a TV that's its own full-screen player; on a phone or
  * tablet, the player at the top of the app ([PhonePlayback]).
@@ -24,7 +24,7 @@ fun Context.play(request: PlayRequest) {
     val req = withDownload(request)
     // While casting, everything goes through the built-in player, which sends it to the TV.
     val external = container.externalPlayerDefault.value && req.apiKey == null && req.localUri == null &&
-        !container.cast.isConnected()
+        !req.hasKeys && !container.cast.isConnected()
     if (external && openExternally(req, chooser = false)) return
     if (isTelevision()) startActivity(req.toIntent(this)) else container.phonePlayback.play(req)
 }
@@ -43,6 +43,10 @@ private fun Context.withDownload(request: PlayRequest): PlayRequest {
  * @return false if no installed app can play it.
  */
 fun Context.openExternally(request: PlayRequest, chooser: Boolean): Boolean {
+    if (request.hasKeys) {
+        Toast.makeText(this, "This channel is protected, so it only plays in Tellycine", Toast.LENGTH_LONG).show()
+        return false
+    }
     val uri = Uri.parse(request.url)
     val intent = Intent(Intent.ACTION_VIEW)
         .setDataAndType(uri, mimeTypeFor(request.url))
@@ -101,6 +105,7 @@ fun Context.openTrailer(url: String, tv: Boolean) {
 private fun headerPairs(request: PlayRequest): List<Pair<String, String>> = buildList {
     add("User-Agent" to (request.userAgent?.ifBlank { null } ?: DEFAULT_USER_AGENT))
     request.referrer?.ifBlank { null }?.let { add("Referer" to it) }
+    request.origin?.ifBlank { null }?.let { add("Origin" to it) }
 }
 
 private fun headerArray(request: PlayRequest): Array<String> =

@@ -128,7 +128,7 @@ class PlaybackEngine(
         unplayableAudioFormat = null
         liveRetries = 0
         val position = if (req.isLive) C.TIME_UNSET else req.startPositionMs
-        val cast = castPlayer?.takeIf { it.isCastSessionAvailable && req.apiKey == null }
+        val cast = castPlayer?.takeIf { it.isCastSessionAvailable && req.apiKey == null && !req.hasKeys }
         castJob?.cancel()
         castAudioNotice = null
         if (cast != null) {
@@ -155,6 +155,11 @@ class PlaybackEngine(
                 cast.playWhenReady = true
             }
         } else {
+            if (isCasting()) {
+                // Switched to something the TV can't be sent, so it stops what it was playing.
+                castPlayer?.stop()
+                if (req.hasKeys) Toast.makeText(context, PROTECTED_HERE, Toast.LENGTH_LONG).show()
+            }
             activePlayer = exoPlayer
             castingTo = null
             factory.applyHeaders(req)
@@ -185,6 +190,10 @@ class PlaybackEngine(
         val req = request ?: return
         if (req.apiKey != null) {
             Toast.makeText(context, "Recordings can only play on this device", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (req.hasKeys) {
+            Toast.makeText(context, PROTECTED_HERE, Toast.LENGTH_LONG).show()
             return
         }
         val position = exoPlayer.currentPosition
@@ -278,6 +287,8 @@ class PlaybackEngine(
                 artwork = stream.logo,
                 userAgent = stream.userAgent ?: current.userAgent,
                 referrer = stream.referrer,
+                origin = stream.origin,
+                drm = stream.drm,
                 startPositionMs = 0,
             )
         )
@@ -328,6 +339,10 @@ class PlaybackEngine(
                 player.prepare()
                 return
             }
+            if (isDrmError(e)) {
+                error = lockedMessage(req.drm)
+                return
+            }
             // Live IPTV streams frequently drop; retry a few times before giving up.
             if (req.isLive && liveRetries < 3) {
                 liveRetries++
@@ -344,7 +359,8 @@ class PlaybackEngine(
         }
 
         override fun onPlaybackStateChanged(state: Int) {
-            if (state == Player.STATE_READY) {
+            // (Not when it has been stopped since, as a locked channel is: its message stays.)
+            if (state == Player.STATE_READY && player.playbackState == Player.STATE_READY) {
                 liveRetries = 0
                 error = null
             }
@@ -352,6 +368,11 @@ class PlaybackEngine(
         }
 
         override fun onTracksChanged(tracks: Tracks) {
+            if (!isCasting() && isLocked(tracks)) {
+                error = lockedMessage(request?.drm)
+                exoPlayer.stop()
+                return
+            }
             // (A Chromecast has its own decoders, and its own notice.)
             unplayableAudioFormat = if (isCasting()) null else unplayableAudio(tracks)
         }
@@ -453,5 +474,6 @@ class PlaybackEngine(
 
     private companion object {
         const val TAG = "PlaybackEngine"
+        const val PROTECTED_HERE = "This channel is protected, so it can only play on this device"
     }
 }

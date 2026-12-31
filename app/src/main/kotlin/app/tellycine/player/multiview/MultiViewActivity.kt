@@ -19,11 +19,15 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import app.tellycine.container
 import app.tellycine.player.PlayRequest
 import app.tellycine.player.PlayerFactory
+import app.tellycine.player.isDrmError
+import app.tellycine.player.isLocked
+import app.tellycine.player.lockedMessage
 import app.tellycine.tv.TellycineTvTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -164,6 +168,10 @@ class MultiViewActivity : ComponentActivity() {
                 tile.player.prepare()
                 return
             }
+            if (isDrmError(error)) {
+                tile.error = lockedMessage(tile.request.drm)
+                return
+            }
             if (tile.retries < 3) {
                 tile.retries++
                 val request = tile.request
@@ -176,8 +184,15 @@ class MultiViewActivity : ComponentActivity() {
             tile.error = "This channel stopped playing."
         }
 
+        override fun onTracksChanged(tracks: Tracks) {
+            if (!isLocked(tracks)) return
+            tile.error = lockedMessage(tile.request.drm)
+            tile.player.stop()
+        }
+
         override fun onPlaybackStateChanged(playbackState: Int) {
-            if (playbackState == Player.STATE_READY) {
+            // (Not when it has been stopped since, as a locked channel is: its message stays.)
+            if (playbackState == Player.STATE_READY && tile.player.playbackState == Player.STATE_READY) {
                 tile.retries = 0
                 tile.error = null
             }
